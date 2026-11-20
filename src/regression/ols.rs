@@ -303,23 +303,46 @@ impl OlsResult {
     }
 
     /// Predicted values ŷ = X·β (without the intercept column — pass raw X rows).
+    ///
+    /// This legacy convenience method panics on malformed rows. New code should
+    /// prefer [`Self::try_predict`], which validates predictor width and values.
     pub fn predict(&self, x: &[Vec<f64>]) -> Vec<f64> {
+        self.try_predict(x)
+            .expect("predictor rows must match the fitted model")
+    }
+
+    /// Fallible prediction that validates the predictor matrix before computing
+    /// `X·β`.
+    pub fn try_predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        let has_intercept = self
+            .feature_names
+            .first()
+            .is_some_and(|name| name == "const");
+        let expected = self.coefficients.len() - usize::from(has_intercept);
         x.iter()
-            .map(|row| {
-                let mut sum = if self.feature_names[0] == "const" {
+            .enumerate()
+            .map(|(i, row)| {
+                if row.len() != expected {
+                    return Err(InferustError::InvalidInput(format!(
+                        "prediction row {i} has {} columns; expected {expected}",
+                        row.len()
+                    )));
+                }
+                if row.iter().any(|value| !value.is_finite()) {
+                    return Err(InferustError::InvalidInput(format!(
+                        "prediction row {i} contains a non-finite value"
+                    )));
+                }
+                let offset = usize::from(has_intercept);
+                let mut sum = if has_intercept {
                     self.coefficients[0]
                 } else {
                     0.0
                 };
-                let offset = if self.feature_names[0] == "const" {
-                    1
-                } else {
-                    0
-                };
                 for (j, &xi) in row.iter().enumerate() {
                     sum += self.coefficients[offset + j] * xi;
                 }
-                sum
+                Ok(sum)
             })
             .collect()
     }
@@ -637,6 +660,11 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
         }
     }
 
+    if y.iter().any(|value| !value.is_finite()) {
+        return Err(InferustError::InvalidInput(
+            "y values must be finite".into(),
+        ));
+    }
     let p = x[0].len();
     let ncols = if add_intercept { p + 1 } else { p };
     if n <= ncols {
@@ -651,6 +679,11 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
         if row.len() != p {
             return Err(InferustError::InvalidInput(
                 "all rows in X must have the same length".into(),
+            ));
+        }
+        if row.iter().any(|value| !value.is_finite()) {
+            return Err(InferustError::InvalidInput(
+                "X values must be finite".into(),
             ));
         }
         if add_intercept {
@@ -681,19 +714,26 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
 
     let xtx = x_fit.transpose() * &x_fit;
     let xty = x_fit.transpose() * &y_fit;
-    let cholesky = xtx
-        .clone()
-        .cholesky()
-        .ok_or(InferustError::SingularMatrix)?;
-    let beta = match solver {
-        OlsSolver::Cholesky => cholesky.solve(&xty),
-        OlsSolver::Svd => x_fit
-            .clone()
-            .svd(true, true)
-            .solve(&y_fit, 1e-12)
-            .map_err(|_| InferustError::SingularMatrix)?,
+    let (beta, xtx_inv) = match solver {
+        OlsSolver::Cholesky => {
+            let cholesky = xtx
+                .clone()
+                .cholesky()
+                .ok_or(InferustError::SingularMatrix)?;
+            (cholesky.solve(&xty), cholesky.inverse())
+        }
+        OlsSolver::Svd => {
+            // Do not form normal equations on the stable path: doing so squares
+            // the condition number and can make a full-rank design look singular.
+            let svd = x_fit.clone().svd(true, true);
+            let pseudo_inverse = svd
+                .pseudo_inverse(1e-12)
+                .map_err(|_| InferustError::SingularMatrix)?;
+            let beta = &pseudo_inverse * &y_fit;
+            let xtx_inv = &pseudo_inverse * pseudo_inverse.transpose();
+            (beta, xtx_inv)
+        }
     };
-    let xtx_inv = cholesky.inverse();
 
     let y_hat = &x_raw * &beta;
     let fitted_values: Vec<f64> = y_hat.iter().cloned().collect();
@@ -704,12 +744,22 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
     let df_resid = n - ncols;
     let y_mean = weighted_mean(y, weights);
     let ssr = weighted_sum(weights, &residuals, |r| r * r);
-    let sst = weighted_sum(weights, y, |yi| (yi - y_mean).powi(2));
+    let centered_sst = weighted_sum(weights, y, |yi| (yi - y_mean).powi(2));
+    let uncentered_sst = weighted_sum(weights, y, |yi| yi * yi);
+    let sst = if add_intercept {
+        centered_sst
+    } else {
+        uncentered_sst
+    };
     let sse = sst - ssr;
     let condition_number = condition_number(&x_fit);
     let s2 = ssr / df_resid as f64;
     let r_squared = if sst == 0.0 { 1.0 } else { 1.0 - ssr / sst };
-    let adj_r_squared = 1.0 - (1.0 - r_squared) * (n - 1) as f64 / df_resid as f64;
+    let adj_r_squared = if add_intercept {
+        1.0 - (1.0 - r_squared) * (n - 1) as f64 / df_resid as f64
+    } else {
+        1.0 - (1.0 - r_squared) * n as f64 / df_resid as f64
+    };
     if let OlsCovariance::Cluster { groups } = &covariance {
         if groups.len() != n {
             return Err(InferustError::DimensionMismatch {
@@ -727,11 +777,19 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
         }
     }
 
+    let covariance_residuals: Vec<f64> = match weights {
+        Some(weights) => residuals
+            .iter()
+            .zip(weights.iter())
+            .map(|(residual, weight)| residual * weight.sqrt())
+            .collect(),
+        None => residuals.clone(),
+    };
     let cov_beta = coefficient_covariance(
         covariance.clone(),
         &x_fit,
         &xtx_inv,
-        &residuals,
+        &covariance_residuals,
         &leverage,
         s2,
         df_resid,
@@ -764,8 +822,10 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
     };
 
     let df_model = k as f64;
-    let f_statistic = if df_model > 0.0 && s2 > 0.0 {
+    let f_statistic = if covariance.uses_t_distribution() && df_model > 0.0 && s2 > 0.0 {
         (sse / df_model) / s2
+    } else if df_model > 0.0 {
+        robust_f_statistic(&coefficients, &cov_beta, add_intercept).unwrap_or(f64::NAN)
     } else {
         f64::NAN
     };
@@ -815,7 +875,7 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
         bic,
         ess: sse,
         ssr,
-        centered_tss: sst,
+        centered_tss: centered_sst,
         condition_number,
         fitted_values,
         residuals,
@@ -850,6 +910,24 @@ where
     } else {
         values.iter().map(|value| f(*value)).sum()
     }
+}
+
+/// Wald-like joint F statistic for all slope coefficients. This is the
+/// definition used by statsmodels when a robust covariance was selected.
+fn robust_f_statistic(
+    coefficients: &[f64],
+    covariance: &DMatrix<f64>,
+    has_intercept: bool,
+) -> Option<f64> {
+    let start = usize::from(has_intercept);
+    let q = coefficients.len().checked_sub(start)?;
+    if q == 0 {
+        return None;
+    }
+    let beta = DVector::from_column_slice(&coefficients[start..]);
+    let cov = covariance.view((start, start), (q, q)).into_owned();
+    let inv = cov.try_inverse()?;
+    Some((beta.transpose() * inv * beta)[(0, 0)] / q as f64)
 }
 
 fn condition_number(x_mat: &DMatrix<f64>) -> f64 {
@@ -1411,5 +1489,42 @@ mod tests {
         }
         assert_close(fast.r_squared, stable.r_squared, 1e-12);
         assert_close(fast.aic, stable.aic, 1e-10);
+    }
+
+    #[test]
+    fn robust_wls_is_invariant_to_global_weight_scale() {
+        let x: Vec<Vec<f64>> = (1..=8).map(|i| vec![i as f64]).collect();
+        let y = vec![2.0, 4.5, 5.0, 8.0, 9.0, 13.0, 13.0, 17.0];
+        let weights = vec![1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0, 2.0];
+        let scaled: Vec<f64> = weights.iter().map(|weight| weight * 100.0).collect();
+        let first = Wls::new()
+            .with_covariance(OlsCovariance::Hc0)
+            .fit(&x, &y, &weights)
+            .unwrap();
+        let second = Wls::new()
+            .with_covariance(OlsCovariance::Hc0)
+            .fit(&x, &y, &scaled)
+            .unwrap();
+        for (first, second) in first.std_errors.iter().zip(second.std_errors.iter()) {
+            assert!((first - second).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn no_intercept_uses_uncentered_r_squared() {
+        let x: Vec<Vec<f64>> = (1..=8).map(|i| vec![i as f64]).collect();
+        let y = vec![2.0, 4.5, 5.0, 8.0, 9.0, 13.0, 13.0, 17.0];
+        let result = Ols::new().no_intercept().fit(&x, &y).unwrap();
+        let uncentered_tss: f64 = y.iter().map(|value| value * value).sum();
+        assert!((result.r_squared - (1.0 - result.ssr / uncentered_tss)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fallible_prediction_rejects_wrong_width() {
+        let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0]];
+        let y = vec![2.0, 4.1, 5.9, 8.0];
+        let result = Ols::new().fit(&x, &y).unwrap();
+        assert!(result.try_predict(&[vec![]]).is_err());
+        assert!(result.try_predict(&[vec![1.0, 2.0]]).is_err());
     }
 }

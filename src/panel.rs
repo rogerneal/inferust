@@ -336,14 +336,28 @@ impl PanelOls {
             .no_intercept()
             .fit(&x_q, &y_q)?;
 
+        // `x_q` carries a quasi-demeaned constant rather than a literal "no
+        // intercept" design, so R² must stay on the centered definition
+        // (matching linearmodels) rather than the uncentered one `Ols` now
+        // uses for genuine no-intercept fits.
+        let y_q_mean = y_q.iter().sum::<f64>() / n as f64;
+        let centered_sst: f64 = y_q.iter().map(|yi| (yi - y_q_mean).powi(2)).sum();
+        let r_squared = if centered_sst == 0.0 {
+            1.0
+        } else {
+            1.0 - gls.ssr / centered_sst
+        };
+        let df_resid = n - nvar;
+        let adj_r_squared = 1.0 - (1.0 - r_squared) * (n - 1) as f64 / df_resid as f64;
+
         Ok(PanelReResult {
             coefficients: gls.coefficients.clone(),
             std_errors: gls.std_errors.clone(),
             t_statistics: gls.t_statistics.clone(),
             p_values: gls.p_values.clone(),
             covariance_matrix: gls.covariance_matrix.clone(),
-            r_squared: gls.r_squared,
-            adj_r_squared: gls.adj_r_squared,
+            r_squared,
+            adj_r_squared,
             ssr: gls.ssr,
             sigma2_e,
             sigma2_u,
