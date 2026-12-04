@@ -82,7 +82,8 @@ suite.
 | SARIMAX exogenous OLS coefficients | `1e-8` | Only the `[1, X]` projection is pinned (not SARIMA MLE). |
 | SARIMAX exact MLE (exog, AR, σ², llf) | `1e-3` / `1e-4` llf | `.exact_mle()` jointly estimated via L-BFGS vs statsmodels' own optimiser; loosened from closed-form tolerance since both are numerical optima, not identical formulas. The intercept is converted between conventions - see Known gaps. |
 | VECM Johansen eigenvalues / trace / β / α / Γ | `1e-6` | Same reduced-rank EVP (congruence to a symmetric eigenproblem via `S11⁻¹ᐟ²`), with β under statsmodels' Phillips normalisation (leading r×r block = identity). |
-| VARMAX per-equation OLS coefficients | `1e-8` | VAR+exog OLS layout, not statespace VARMAX. |
+| VARMAX per-equation OLS coefficients | `1e-8` | VAR+exog OLS layout (no MA term; already exact MLE in that case). |
+| VARMAX exact MLE (intercept, AR, MA, Σ, llf) | `1e-3` / `1e-2` llf | `.with_ma(q)` jointly estimated via L-BFGS over a block-companion state space, pinned against statsmodels' `VARMAX(order=(p,q))` own optimiser. |
 
 ## Audit matrix
 
@@ -173,6 +174,7 @@ modules that have at least one parity fixture today; modules listed under
 | `time_series` | `sarimax_exact_mle` | `Sarimax::exact_mle` | mu, exog_coefficients, ar_coefficients, sigma2, log_likelihood | passing |
 | `time_series` | `vecm_small` | `Vecm` (Johansen) | eigenvalues, trace_statistics, beta, alpha, gamma | passing |
 | `time_series` | `varmax_small` | `Varmax` | per-equation OLS coefficients | passing |
+| `time_series` | `varmax_exact_mle` | `Varmax::with_ma` | intercept, ar_coefficients, ma_coefficients, sigma, log_likelihood | passing |
 
 ## Known gaps
 
@@ -259,8 +261,24 @@ These differences are documented intentionally rather than treated as bugs:
   `loglike()`: the two converge to the same optimum (matching exog
   coefficients, AR coefficient, σ², and log-likelihood to the fixture's
   tolerance) once the intercept is on the same scale - this is a reporting
-  convention difference, not a numerical disagreement. VARMAX stays
-  per-equation OLS (no fixture yet comparing it to a joint statespace MLE).
+  convention difference, not a numerical disagreement.
+- **VARMAX state space mirrors statsmodels exactly, not the textbook Hamilton
+  form** -  `Varmax::with_ma(q)`'s block-companion state space was built and
+  verified against `mod.ssm['transition'/'selection'/'design']` directly
+  (several `(p, q)` combinations), because statsmodels' `VARMAX` does *not*
+  use the scalar-ARMA Hamilton form naively generalised to blocks. Notably:
+  (1) MA matrices sit in `T`'s master row, not in `Z`; (2) the intercept and
+  exogenous regression enter through the *state* equation (`obs_intercept ≡
+  0`), not the observation equation, so `y_t`'s mean comes from
+  `state_intercept` feeding `a_t`; (3) the stationary initializer for the
+  (not-truly-stationary, since the mean is time-varying) pre-sample state
+  `a_0` solves `a_0 = T a_0 + s_1` using the *first* available forcing term
+  `s_1 = c + B·x_1` (i.e. `x_1`, not `x_0`) as its stand-in constant - this
+  looks like an off-by-one but is statsmodels' own approximation, reproduced
+  here for parity. Confirmed by plugging statsmodels' own fitted `VARMAX`
+  parameters into inferust's filter and matching its log-likelihood to full
+  float precision (`-334.637215194318` both sides) before trusting the
+  joint-MLE optimizer's own convergence.
 
 
 ## Future work (backlog)
@@ -268,8 +286,8 @@ These differences are documented intentionally rather than treated as bugs:
 Gaps in the audit: modules with no fixture at all, plus estimators whose fixture
 pins only part of the result surface.
 
-- **VARMAX full MLE surface** -  VARMAX stays per-equation OLS; no fixture
-  compares it against a joint statespace VARMAX MLE.
+- *(none currently — see Known gaps above for intentionally-documented
+  differences that don't need new fixtures.)*
 
 ## Process for adding a new estimator to the audit
 

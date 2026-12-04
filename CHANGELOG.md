@@ -2,6 +2,40 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.9.0] - 2026-12-04
+
+### Added
+
+- **VARMAX exact MLE** - `Varmax::with_ma(q)` fits VARMA(p,q)+X by joint
+  multivariate Kalman-filter MLE over a block-companion state space,
+  matching statsmodels' `VARMAX(order=(p, q))` state space exactly (not the
+  textbook Hamilton form naively generalized to blocks - see
+  `docs/parity.md`). `VarmaxResult` gained `ma_coefficients`, `sigma`,
+  `ma_lags`, and `log_likelihood` fields, and `forecast()` now accounts for
+  the MA term.
+
+### Fixed
+
+- **VECM Johansen eigenvectors** - the reduced-rank regression symmetrized a
+  non-symmetric matrix directly before eigendecomposition, which silently
+  produced the wrong eigenvectors (and therefore β/α/Γ). Fixed via a proper
+  congruence transform through `S11⁻¹ᐟ²`; β is now Phillips-normalized to
+  match statsmodels' `VECM` convention.
+- **VARMAX OLS log-likelihood/AIC/BIC** - previously summed per-equation
+  marginal log-likelihoods (implicitly assuming a diagonal innovation
+  covariance); now uses the true joint multivariate Gaussian density with
+  the full, possibly correlated, covariance.
+
+### Changed
+
+- **SARIMAX exact MLE** - `Sarimax::exact_mle()` jointly estimates exog and
+  ARMA parameters via a Kalman-filter Gaussian likelihood, pinned against
+  statsmodels' `SARIMAX`.
+- **README trimmed** - per-module code examples moved to
+  [EXAMPLES.md](EXAMPLES.md); the stale in-README changelog section and the
+  long "Shipped" roadmap checklist were replaced with pointers to this file
+  and `docs/parity.md`.
+
 ## [0.8.2] - 2026-09-05
 
 ### Changed
