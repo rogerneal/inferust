@@ -431,12 +431,7 @@ fn parity_sarimax_exact_mle() {
                 &as_f64_vec(&fx["ar_coefficients"]),
                 1e-3,
             ),
-            check_scalar(
-                "sigma2",
-                res.sarima.sigma2,
-                as_f64(&fx["sigma2"]),
-                1e-3,
-            ),
+            check_scalar("sigma2", res.sarima.sigma2, as_f64(&fx["sigma2"]), 1e-3),
             check_scalar(
                 "log_likelihood",
                 res.sarima.log_likelihood,
@@ -468,13 +463,7 @@ fn parity_vecm_johansen() {
     let expected_beta: Vec<f64> = as_f64_matrix(&fx["beta"]).into_iter().flatten().collect();
     let alpha_flat: Vec<f64> = res.alpha.iter().flatten().copied().collect();
     let expected_alpha: Vec<f64> = as_f64_matrix(&fx["alpha"]).into_iter().flatten().collect();
-    let gamma_flat: Vec<f64> = res
-        .gamma
-        .iter()
-        .flatten()
-        .flatten()
-        .copied()
-        .collect();
+    let gamma_flat: Vec<f64> = res.gamma.iter().flatten().flatten().copied().collect();
     let expected_gamma: Vec<f64> = fx["gamma"]
         .as_array()
         .expect("gamma")

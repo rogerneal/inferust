@@ -3246,7 +3246,8 @@ impl Vecm {
         }
         let s11_neg_half_diag =
             DMatrix::from_diagonal(&s11_eig.eigenvalues.map(|lam| lam.powf(-0.5)));
-        let s11_neg_half = &s11_eig.eigenvectors * s11_neg_half_diag * s11_eig.eigenvectors.transpose();
+        let s11_neg_half =
+            &s11_eig.eigenvectors * s11_neg_half_diag * s11_eig.eigenvectors.transpose();
 
         let m_sym_raw = &s11_neg_half * &s10_mat * &s00_inv * &s01_mat * &s11_neg_half;
         let m_sym = (&m_sym_raw + m_sym_raw.transpose()) * 0.5;
@@ -4036,7 +4037,10 @@ mod vecm_varmax_tests {
         // Leading r×r block of β is the identity (Phillips normalisation).
         assert!((res.beta[0][0] - 1.0).abs() < 1e-9);
         for &lam in &res.eigenvalues {
-            assert!((0.0..=1.0 + 1e-9).contains(&lam), "eigenvalue {lam} out of [0, 1]");
+            assert!(
+                (0.0..=1.0 + 1e-9).contains(&lam),
+                "eigenvalue {lam} out of [0, 1]"
+            );
         }
     }
 
