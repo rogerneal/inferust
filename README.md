@@ -204,10 +204,9 @@ match result {
 
 ## Roadmap
 
-Remaining statsmodels-parity gaps (currently just VARMAX's joint statespace
-MLE surface when an MA order is combined with seasonal terms) are tracked in
-[docs/parity.md](docs/parity.md). Released features are in
-[CHANGELOG.md](CHANGELOG.md).
+Remaining statsmodels-parity gaps (small, intentionally-documented reporting/
+convention differences - see "Known gaps" in [docs/parity.md](docs/parity.md))
+are tracked there. Released features are in [CHANGELOG.md](CHANGELOG.md).
 
 Contributions welcome -  open an issue or PR!
 
