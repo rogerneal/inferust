@@ -494,7 +494,8 @@ fn parity_vecm_johansen() {
     );
 }
 
-/// VARMAX per-equation OLS coefficients (not statespace VARMAX MLE).
+/// VARMAX per-equation OLS coefficients (no MA term; see
+/// `parity_varmax_exact_mle` for the joint statespace MLE with MA).
 #[test]
 fn parity_varmax_ols_coefficients() {
     let fx = load_fixture("varmax_small");
@@ -517,4 +518,72 @@ fn parity_varmax_ols_coefficients() {
         ));
     }
     assert_parity("varmax_ols", checks);
+}
+
+/// VARMA(1,1)+exog joint Kalman MLE, pinned against statsmodels' VARMAX.
+#[test]
+fn parity_varmax_exact_mle() {
+    let fx = load_fixture("varmax_exact_mle");
+    let series = as_f64_matrix(&fx["dataset"]["series"]);
+    let exog = as_f64_matrix(&fx["dataset"]["exog"]);
+    let lags = fx["dataset"]["lags"].as_u64().expect("lags") as usize;
+    let ma_lags = fx["dataset"]["ma_lags"].as_u64().expect("ma_lags") as usize;
+
+    let res = time_series::Varmax::new(lags)
+        .with_ma(ma_lags)
+        .fit(&series, &exog)
+        .expect("VARMAX exact MLE fit failed");
+
+    let k = res.k;
+    let expected_intercept = as_f64_vec(&fx["intercept"]);
+    let expected_exog = as_f64_matrix(&fx["exog_coefficients"]);
+    let expected_ar = as_f64_matrix(&fx["ar_coefficients"][0].clone());
+    let expected_ma = as_f64_matrix(&fx["ma_coefficients"][0].clone());
+    let expected_sigma = as_f64_matrix(&fx["sigma"]);
+
+    let intercept: Vec<f64> = res.coefficients.iter().map(|c| c[0]).collect();
+    let mut checks = vec![check_vec(
+        "intercept",
+        &intercept,
+        &expected_intercept,
+        1e-3,
+    )];
+
+    for eq in 0..k {
+        let coefs = &res.coefficients[eq];
+        let ar_row = &coefs[1..1 + k];
+        let exog_row = &coefs[1 + k * lags..];
+        checks.push(check_vec(
+            &format!("ar[{eq}]"),
+            ar_row,
+            &expected_ar[eq],
+            1e-3,
+        ));
+        checks.push(check_vec(
+            &format!("exog[{eq}]"),
+            exog_row,
+            &expected_exog[eq],
+            1e-3,
+        ));
+        checks.push(check_vec(
+            &format!("ma[{eq}]"),
+            &res.ma_coefficients[0][eq],
+            &expected_ma[eq],
+            1e-3,
+        ));
+        checks.push(check_vec(
+            &format!("sigma[{eq}]"),
+            &res.sigma[eq],
+            &expected_sigma[eq],
+            1e-3,
+        ));
+    }
+    checks.push(check_scalar(
+        "log_likelihood",
+        res.log_likelihood,
+        as_f64(&fx["log_likelihood"]),
+        1e-2,
+    ));
+
+    assert_parity("varmax_exact_mle", checks);
 }

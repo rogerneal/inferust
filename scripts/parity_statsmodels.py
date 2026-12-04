@@ -2763,6 +2763,76 @@ def run_varmax(n: int = 50, seed: int = 105) -> dict[str, Any]:
     }
 
 
+def run_varmax_exact_mle(n: int = 200, seed: int = 108) -> dict[str, Any]:
+    """VARMA(1,1)+exog joint Kalman MLE, pinned against statsmodels' VARMAX.
+
+    Generates data from a known VARMA(1,1)+exog DGP and fits it with
+    statsmodels' VARMAX(order=(1, 1), trend='c'). inferust's
+    Varmax::new(1).with_ma(1).fit(...) should recover the same intercept,
+    AR/MA coefficient matrices, exog coefficients, innovation covariance,
+    and log-likelihood at the shared optimum (parameters are not individually
+    identified beyond the joint likelihood for small VARMA samples, so the
+    parity test compares the fitted moments rather than raw optimizer paths).
+    """
+    from statsmodels.tsa.statespace.varmax import VARMAX
+
+    rng = _lcg(seed)
+    k = 2
+    const = np.array([0.4, -0.2])
+    beta = np.array([[0.8], [-0.5]])
+    a1 = np.array([[0.5, 0.15], [0.05, 0.35]])
+    m1 = np.array([[0.25, 0.0], [0.1, 0.2]])
+    chol = np.array([[0.7, 0.0], [0.1, 0.5]])
+    exog = np.array([[rng.standard_normal()] for _ in range(n)])
+    y = np.zeros((n, k))
+    eps = np.zeros((n, k))
+    for t in range(n):
+        z = np.array([rng.standard_normal(), rng.standard_normal()])
+        eps[t] = chol @ z
+        mean = const + beta @ exog[t]
+        if t > 0:
+            mean = mean + a1 @ y[t - 1] + m1 @ eps[t - 1]
+        y[t] = mean + eps[t]
+
+    mod = VARMAX(y, exog=exog, order=(1, 1), trend="c")
+    res = mod.fit(disp=False, maxiter=500)
+    pmap = dict(zip(mod.param_names, res.params))
+
+    intercept = [float(pmap[f"intercept.y{i + 1}"]) for i in range(k)]
+    ar = [
+        [float(pmap[f"L1.y{j + 1}.y{i + 1}"]) for j in range(k)] for i in range(k)
+    ]
+    ma = [
+        [float(pmap[f"L1.e(y{j + 1}).y{i + 1}"]) for j in range(k)]
+        for i in range(k)
+    ]
+    exog_coef = [[float(pmap[f"beta.x1.y{i + 1}"])] for i in range(k)]
+    l = np.zeros((k, k))
+    l[0, 0] = pmap["sqrt.var.y1"]
+    l[1, 0] = pmap["sqrt.cov.y1.y2"]
+    l[1, 1] = pmap["sqrt.var.y2"]
+    sigma_fit = (l @ l.T).tolist()
+
+    return {
+        "kind": "varmax_exact_mle",
+        "dataset": {
+            "n": n,
+            "k": k,
+            "k_x": 1,
+            "lags": 1,
+            "ma_lags": 1,
+            "series": [_to_list(y[:, i]) for i in range(k)],
+            "exog": _matrix(exog),
+        },
+        "intercept": intercept,
+        "exog_coefficients": exog_coef,
+        "ar_coefficients": [ar],
+        "ma_coefficients": [ma],
+        "sigma": sigma_fit,
+        "log_likelihood": float(res.llf),
+    }
+
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _FIXTURES_ROOT = _REPO_ROOT / "tests" / "fixtures"
 _SAFE_IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]*$")
@@ -2928,6 +2998,7 @@ def main() -> None:
     emit(out, "sarimax_exact_mle", run_sarimax_exact_mle(n=150, seed=107))
     emit(out, "vecm_small", run_vecm(n=80, seed=104))
     emit(out, "varmax_small", run_varmax(n=50, seed=105))
+    emit(out, "varmax_exact_mle", run_varmax_exact_mle(n=200, seed=108))
 
     print(f"\nstatsmodels version: {sm.__version__}")
 

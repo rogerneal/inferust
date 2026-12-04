@@ -3466,9 +3466,15 @@ fn cross_moment(r0: &[Vec<f64>], r1: &[Vec<f64>], n: usize, k: usize) -> Vec<Vec
 
 // ── VARMAX ────────────────────────────────────────────────────────────────────
 
-/// VARMAX — VAR with exogenous (X) variables.
+/// VARMAX — VAR with exogenous (X) variables, optionally with an MA term.
 ///
-/// Adds k_x exogenous columns to each VAR equation.  Otherwise identical to [`Var`].
+/// With `ma_lags == 0` (the default), fits VAR(p)+X by per-equation OLS; this
+/// is already the exact joint Gaussian MLE in that case (no moving-average
+/// term means there is nothing a state-space filter would do differently).
+/// [`.with_ma(q)`](Self::with_ma) adds a VARMA MA(q) term, which OLS cannot
+/// estimate; that case is fit by joint Kalman-filter MLE over a Hamilton-style
+/// block-companion state space (`state dim = k·max(p, q+1)`), matching
+/// statsmodels' `VARMAX(order=(p, q))` — see `docs/parity.md`.
 ///
 /// # Example
 /// ```rust
@@ -3482,6 +3488,7 @@ fn cross_moment(r0: &[Vec<f64>], r1: &[Vec<f64>], n: usize, k: usize) -> Vec<Vec
 #[derive(Debug, Clone)]
 pub struct Varmax {
     lags: usize,
+    ma_lags: usize,
 }
 
 /// Fitted VARMAX result.
@@ -3489,16 +3496,24 @@ pub struct Varmax {
 pub struct VarmaxResult {
     /// VAR coefficients per equation including exogenous: `[intercept, y1_{t-1}, ..., x1_t, ...]`.
     pub coefficients: Vec<Vec<f64>>,
+    /// MA coefficient matrices: `ma_coefficients[lag][eq][var]`. Empty when `ma_lags == 0`.
+    pub ma_coefficients: Vec<Vec<Vec<f64>>>,
+    /// Innovation covariance matrix Σ (k × k).
+    pub sigma: Vec<Vec<f64>>,
     /// Residuals per variable.
     pub residuals: Vec<Vec<f64>>,
     /// Number of endogenous variables.
     pub k: usize,
     /// Number of exogenous variables.
     pub k_x: usize,
-    /// Lag order.
+    /// AR lag order.
     pub lags: usize,
+    /// MA lag order.
+    pub ma_lags: usize,
     /// Effective observations.
     pub n: usize,
+    /// Joint multivariate Gaussian log-likelihood.
+    pub log_likelihood: f64,
     /// Joint AIC.
     pub aic: f64,
     /// Joint BIC.
@@ -3508,7 +3523,13 @@ pub struct VarmaxResult {
 impl Varmax {
     /// Create a VARMAX(p) builder.
     pub fn new(lags: usize) -> Self {
-        Self { lags }
+        Self { lags, ma_lags: 0 }
+    }
+
+    /// Add a VARMA MA(q) term, estimated by joint Kalman-filter MLE.
+    pub fn with_ma(mut self, ma_lags: usize) -> Self {
+        self.ma_lags = ma_lags;
+        self
     }
 
     /// Fit VARMAX.
@@ -3536,6 +3557,9 @@ impl Varmax {
                 x_rows: exog.len(),
                 y_len: t,
             });
+        }
+        if self.ma_lags > 0 {
+            return fit_varmax_exact_mle(self.lags, self.ma_lags, series, exog);
         }
         let k_x = exog[0].len();
         let n = t - self.lags;
@@ -3568,7 +3592,6 @@ impl Varmax {
 
         let mut coefficients = Vec::with_capacity(k);
         let mut residuals_all = Vec::with_capacity(k);
-        let mut total_ll = 0.0_f64;
         let total_params = k * x_cols;
 
         for var in series.iter() {
@@ -3576,26 +3599,494 @@ impl Varmax {
             let beta = &xtx_inv * (x_mat.transpose() * &y_eq);
             let fitted: DVector<f64> = &x_mat * &beta;
             let resids: Vec<f64> = y_eq.iter().zip(fitted.iter()).map(|(a, b)| a - b).collect();
-            let sigma2 = resids.iter().map(|e| e * e).sum::<f64>() / n.max(1) as f64;
-            total_ll += gaussian_log_likelihood(&resids, sigma2);
             coefficients.push(beta.iter().copied().collect());
             residuals_all.push(resids);
         }
 
+        // Joint multivariate Gaussian log-likelihood with the full (possibly
+        // correlated) innovation covariance Σ_hat = residuals' residuals / n,
+        // not a sum of per-equation marginals.
+        let sigma_hat = DMatrix::from_fn(k, k, |i, j| {
+            residuals_all[i]
+                .iter()
+                .zip(residuals_all[j].iter())
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+                / n as f64
+        });
+        let total_ll = multivariate_gaussian_log_likelihood(&sigma_hat, n)?;
+
         let aic = -2.0 * total_ll + 2.0 * total_params as f64;
         let bic = -2.0 * total_ll + total_params as f64 * (n as f64).ln();
+        let sigma: Vec<Vec<f64>> = (0..k)
+            .map(|i| (0..k).map(|j| sigma_hat[(i, j)]).collect())
+            .collect();
 
         Ok(VarmaxResult {
             coefficients,
+            ma_coefficients: Vec::new(),
+            sigma,
             residuals: residuals_all,
             k,
             k_x,
             lags: self.lags,
+            ma_lags: 0,
             n,
+            log_likelihood: total_ll,
             aic,
             bic,
         })
     }
+}
+
+/// Joint multivariate Gaussian log-likelihood of `n` i.i.d. zero-mean draws
+/// whose sample covariance is exactly `sigma_hat` (the maximum-likelihood
+/// value, reached by construction when `sigma_hat` is the MLE covariance).
+fn multivariate_gaussian_log_likelihood(sigma_hat: &DMatrix<f64>, n: usize) -> Result<f64> {
+    let k = sigma_hat.nrows();
+    let det = sigma_hat.determinant();
+    if !det.is_finite() || det <= 0.0 {
+        return Err(InferustError::SingularMatrix);
+    }
+    Ok(-0.5 * n as f64 * (k as f64 * (2.0 * std::f64::consts::PI).ln() + det.ln() + k as f64))
+}
+
+// ── VARMAX exact (joint Kalman) MLE ────────────────────────────────────────────
+
+/// VARMA(p,q) state space, matching statsmodels' own `VARMAX` representation
+/// exactly (confirmed against `mod.ssm['transition'/'selection'/'design']`
+/// for several (p, q) combinations — this is *not* the scalar Hamilton form
+/// generalised naively; statsmodels uses a different but equivalent layout).
+///
+/// State dim `m = k·r`, `r = max(p, 1) + q`. Blocks `0..max(p,1)` hold
+/// `y_t, y_{t-1}, …` (the AR chain; present even when `p == 0`, as a slot for
+/// `y_t`); blocks `max(p,1)..r` hold `η_t, η_{t-1}, …` (the MA/innovation
+/// chain, `q` blocks). Block 0 is the "master" row of `T`: it reads the AR
+/// matrices from the AR blocks and the MA matrices from the MA blocks, so
+/// `y_{t+1} = A_1 y_t + … + A_p y_{t-p+1} + M_1 η_t + … + M_q η_{t-q+1} +
+/// η_{t+1}`. Every other AR block and the first MA block shift from their
+/// predecessor (`T[blk, blk-1] = I_k`); the innovation `η_t ~ N(0, Σ)` enters
+/// the state directly (via `R`) in block 0 *and* in the first MA block (so
+/// that block tracks `η_t` exactly). `Z = [I_k, 0, …]` reads `y_t` from
+/// block 0 only.
+fn varma_state_space(
+    k: usize,
+    ar: &[DMatrix<f64>],
+    ma: &[DMatrix<f64>],
+) -> (DMatrix<f64>, DMatrix<f64>, DMatrix<f64>, usize) {
+    let p = ar.len();
+    let q = ma.len();
+    let ar_blocks = p.max(1);
+    let r = ar_blocks + q;
+    let m = k * r;
+
+    let mut transition = DMatrix::<f64>::zeros(m, m);
+    for (lag, a) in ar.iter().enumerate() {
+        for row in 0..k {
+            for col in 0..k {
+                transition[(row, lag * k + col)] = a[(row, col)];
+            }
+        }
+    }
+    for (lag, mm) in ma.iter().enumerate() {
+        let col_block = ar_blocks + lag;
+        for row in 0..k {
+            for col in 0..k {
+                transition[(row, col_block * k + col)] = mm[(row, col)];
+            }
+        }
+    }
+    for blk in 1..ar_blocks {
+        for i in 0..k {
+            transition[(blk * k + i, (blk - 1) * k + i)] = 1.0;
+        }
+    }
+    for j in 1..q {
+        let blk = ar_blocks + j;
+        for i in 0..k {
+            transition[(blk * k + i, (blk - 1) * k + i)] = 1.0;
+        }
+    }
+
+    let mut z = DMatrix::<f64>::zeros(k, m);
+    for i in 0..k {
+        z[(i, i)] = 1.0;
+    }
+
+    let mut selection = DMatrix::<f64>::zeros(m, k);
+    for i in 0..k {
+        selection[(i, i)] = 1.0;
+    }
+    if q > 0 {
+        let blk = ar_blocks;
+        for i in 0..k {
+            selection[(blk * k + i, i)] = 1.0;
+        }
+    }
+
+    (transition, z, selection, m)
+}
+
+/// Solve the discrete Lyapunov equation `P = T P T' + RR` by fixed-point iteration.
+fn varma_stationary_cov(t_mat: &DMatrix<f64>, rr: &DMatrix<f64>, m: usize) -> DMatrix<f64> {
+    let mut p = DMatrix::<f64>::identity(m, m);
+    for _ in 0..500 {
+        let next = t_mat * &p * t_mat.transpose() + rr;
+        let delta = (&next - &p).norm();
+        p = next;
+        if delta < 1e-10 * p.norm().max(1.0) {
+            return p;
+        }
+    }
+    p
+}
+
+struct VarmaFiltered {
+    log_likelihood: f64,
+    forecast_errors: Vec<DVector<f64>>,
+}
+
+/// Multivariate Kalman filter over the VARMA(p,q) state space. Mirrors
+/// statsmodels' VARMAX mean handling exactly: the intercept and
+/// exogenous regression enter through the *state* equation (`obs_intercept
+/// ≡ 0`), not the observation equation. Going from the state at time `t−1`
+/// to time `t` adds `[c + B·x_t; 0; …]` (only the "master"/block-0 rows get
+/// the forcing; the AR-shift and MA-shift blocks never do). The initial
+/// state mean is **not** the zero-forcing stationary mean: statsmodels'
+/// stationary initializer for a model with a time-varying state intercept
+/// solves `a_0 = T a_0 + s_1` using the *first* available forcing term `s_1
+/// = [c + B·x_1; 0; …]` as its stand-in constant (confirmed by reproducing
+/// `mod.ssm.filter().predicted_state[:, 0]` bit-for-bit against this
+/// formula) — so `a_0 = (I − T)⁻¹ s_1`, using `x_1`, not `x_0`.
+#[allow(clippy::too_many_arguments)]
+fn varma_kalman_filter(
+    y: &[DVector<f64>],
+    exog: &[Vec<f64>],
+    c: &DVector<f64>,
+    b: &DMatrix<f64>,
+    t_mat: &DMatrix<f64>,
+    z: &DMatrix<f64>,
+    selection: &DMatrix<f64>,
+    sigma: &DMatrix<f64>,
+    m: usize,
+    k: usize,
+) -> Result<VarmaFiltered> {
+    let n = y.len();
+    let state_intercept = |row: &[f64]| -> DVector<f64> {
+        let shift = c + b * DVector::from_row_slice(row);
+        DVector::from_fn(m, |i, _| if i < k { shift[i] } else { 0.0 })
+    };
+
+    let rr = selection * sigma * selection.transpose();
+    let identity = DMatrix::<f64>::identity(m, m);
+
+    let s1 = if n > 1 {
+        state_intercept(&exog[1])
+    } else {
+        state_intercept(&exog[0])
+    };
+    let mut state = regularized_inverse(&(&identity - t_mat))? * &s1;
+    let mut cov = varma_stationary_cov(t_mat, &rr, m);
+
+    let mut log_likelihood = 0.0_f64;
+    let mut forecast_errors = Vec::with_capacity(n);
+
+    for (t, obs) in y.iter().enumerate() {
+        let (pred_state, pred_cov) = if t == 0 {
+            (state.clone(), cov.clone())
+        } else {
+            (
+                t_mat * &state + state_intercept(&exog[t]),
+                t_mat * &cov * t_mat.transpose() + &rr,
+            )
+        };
+        let forecast = z * &pred_state;
+        let error = obs - &forecast;
+        let f_cov = z * &pred_cov * z.transpose();
+        let det = f_cov.determinant();
+        if !det.is_finite() || det <= 0.0 {
+            return Err(InferustError::SingularMatrix);
+        }
+        let f_inv = regularized_inverse(&f_cov)?;
+        let quad = (error.transpose() * &f_inv * &error)[(0, 0)];
+        log_likelihood += -0.5 * (k as f64 * (2.0 * std::f64::consts::PI).ln() + det.ln() + quad);
+
+        let gain = &pred_cov * z.transpose() * &f_inv;
+        state = &pred_state + &gain * &error;
+        cov = (&identity - &gain * z) * &pred_cov;
+        forecast_errors.push(error);
+    }
+
+    Ok(VarmaFiltered {
+        log_likelihood,
+        forecast_errors,
+    })
+}
+
+/// Parameter layout for the VARMAX exact-MLE objective: `[c (k), B (k·k_x),
+/// A_1..A_p (k·k each), M_1..M_q (k·k each), Σ Cholesky (k(k+1)/2, diagonal
+/// stored as log for positivity)]`.
+struct VarmaxSpec {
+    k: usize,
+    k_x: usize,
+    p: usize,
+    q: usize,
+}
+
+impl VarmaxSpec {
+    fn n_params(&self) -> usize {
+        self.k
+            + self.k * self.k_x
+            + self.p * self.k * self.k
+            + self.q * self.k * self.k
+            + self.k * (self.k + 1) / 2
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn unpack(
+        &self,
+        params: &[f64],
+    ) -> (
+        DVector<f64>,
+        DMatrix<f64>,
+        Vec<DMatrix<f64>>,
+        Vec<DMatrix<f64>>,
+        DMatrix<f64>,
+    ) {
+        let k = self.k;
+        let mut idx = 0;
+        let c = DVector::from_fn(k, |i, _| params[idx + i]);
+        idx += k;
+        let b = DMatrix::from_fn(k, self.k_x, |i, j| params[idx + i * self.k_x + j]);
+        idx += k * self.k_x;
+        let mut ar = Vec::with_capacity(self.p);
+        for _ in 0..self.p {
+            ar.push(DMatrix::from_fn(k, k, |i, j| params[idx + i * k + j]));
+            idx += k * k;
+        }
+        let mut ma = Vec::with_capacity(self.q);
+        for _ in 0..self.q {
+            ma.push(DMatrix::from_fn(k, k, |i, j| params[idx + i * k + j]));
+            idx += k * k;
+        }
+        let mut l = DMatrix::<f64>::zeros(k, k);
+        for i in 0..k {
+            l[(i, i)] = params[idx].exp();
+            idx += 1;
+            for j in 0..i {
+                l[(i, j)] = params[idx];
+                idx += 1;
+            }
+        }
+        let sigma = &l * l.transpose();
+        (c, b, ar, ma, sigma)
+    }
+}
+
+fn varma_pack_params(
+    c: &DVector<f64>,
+    b: &DMatrix<f64>,
+    ar: &[DMatrix<f64>],
+    ma: &[DMatrix<f64>],
+    sigma_chol: &DMatrix<f64>,
+) -> Vec<f64> {
+    let k = c.len();
+    let mut params = Vec::new();
+    params.extend(c.iter().copied());
+    for i in 0..k {
+        for j in 0..b.ncols() {
+            params.push(b[(i, j)]);
+        }
+    }
+    for a in ar {
+        for i in 0..k {
+            for j in 0..k {
+                params.push(a[(i, j)]);
+            }
+        }
+    }
+    for mm in ma {
+        for i in 0..k {
+            for j in 0..k {
+                params.push(mm[(i, j)]);
+            }
+        }
+    }
+    for i in 0..k {
+        params.push(sigma_chol[(i, i)].max(1e-8).ln());
+        for j in 0..i {
+            params.push(sigma_chol[(i, j)]);
+        }
+    }
+    params
+}
+
+fn dmat_cholesky_lower(sigma: &DMatrix<f64>) -> Result<DMatrix<f64>> {
+    if let Some(chol) = nalgebra::Cholesky::new(sigma.clone()) {
+        return Ok(chol.l());
+    }
+    let k = sigma.nrows();
+    let ridge = sigma + DMatrix::identity(k, k) * 1e-6;
+    nalgebra::Cholesky::new(ridge)
+        .map(|c| c.l())
+        .ok_or(InferustError::SingularMatrix)
+}
+
+fn varmax_mle_objective(
+    params: &[f64],
+    y: &[DVector<f64>],
+    exog: &[Vec<f64>],
+    spec: &VarmaxSpec,
+) -> f64 {
+    if params.len() != spec.n_params() {
+        return f64::INFINITY;
+    }
+    let (c, b, ar, ma, sigma) = spec.unpack(params);
+    let (t_mat, z, selection, m) = varma_state_space(spec.k, &ar, &ma);
+    match varma_kalman_filter(y, exog, &c, &b, &t_mat, &z, &selection, &sigma, m, spec.k) {
+        Ok(filtered) if filtered.log_likelihood.is_finite() => -filtered.log_likelihood,
+        _ => f64::INFINITY,
+    }
+}
+
+fn varmax_mle_gradient(
+    params: &[f64],
+    y: &[DVector<f64>],
+    exog: &[Vec<f64>],
+    spec: &VarmaxSpec,
+) -> Vec<f64> {
+    let h = 1e-6;
+    let f0 = varmax_mle_objective(params, y, exog, spec);
+    let mut grad = vec![0.0; params.len()];
+    let mut ph = params.to_vec();
+    for i in 0..params.len() {
+        ph[i] += h;
+        let f1 = varmax_mle_objective(&ph, y, exog, spec);
+        if f0.is_finite() && f1.is_finite() {
+            grad[i] = (f1 - f0) / h;
+        }
+        ph[i] = params[i];
+    }
+    grad
+}
+
+fn fit_varmax_exact_mle(
+    lags: usize,
+    ma_lags: usize,
+    series: &[Vec<f64>],
+    exog: &[Vec<f64>],
+) -> Result<VarmaxResult> {
+    let k = series.len();
+    let t = series[0].len();
+    let k_x = exog[0].len();
+    let spec = VarmaxSpec {
+        k,
+        k_x,
+        p: lags,
+        q: ma_lags,
+    };
+
+    // Warm start from VAR(p)+X OLS (ignoring the MA term): gives c, B, A_i,
+    // and a residual covariance to seed Σ. MA matrices start at zero.
+    let warm = Varmax::new(lags).fit(series, exog)?;
+    let mut c0 = DVector::<f64>::zeros(k);
+    let mut b0 = DMatrix::<f64>::zeros(k, k_x);
+    let mut ar0: Vec<DMatrix<f64>> = (0..lags).map(|_| DMatrix::zeros(k, k)).collect();
+    for eq in 0..k {
+        let coefs = &warm.coefficients[eq];
+        c0[eq] = coefs[0];
+        let mut idx = 1;
+        for a_lag in ar0.iter_mut() {
+            for var in 0..k {
+                a_lag[(eq, var)] = coefs[idx];
+                idx += 1;
+            }
+        }
+        for xcol in 0..k_x {
+            b0[(eq, xcol)] = coefs[idx];
+            idx += 1;
+        }
+    }
+    let ma0: Vec<DMatrix<f64>> = (0..ma_lags).map(|_| DMatrix::zeros(k, k)).collect();
+    let sigma0 = DMatrix::from_fn(k, k, |i, j| {
+        let ri = &warm.residuals[i];
+        let rj = &warm.residuals[j];
+        ri.iter().zip(rj.iter()).map(|(a, b)| a * b).sum::<f64>() / ri.len().max(1) as f64
+    });
+    let chol0 = dmat_cholesky_lower(&sigma0)?;
+    let init = varma_pack_params(&c0, &b0, &ar0, &ma0, &chol0);
+
+    let y_vecs: Vec<DVector<f64>> = (0..t)
+        .map(|row| DVector::from_fn(k, |i, _| series[i][row]))
+        .collect();
+
+    let params = lbfgs_minimize(
+        &init,
+        |theta| varmax_mle_objective(theta, &y_vecs, exog, &spec),
+        |theta| varmax_mle_gradient(theta, &y_vecs, exog, &spec),
+        500,
+        1e-6,
+    );
+    let f_opt = varmax_mle_objective(&params, &y_vecs, exog, &spec);
+    let f_init = varmax_mle_objective(&init, &y_vecs, exog, &spec);
+    let chosen = if f_opt.is_finite() && f_opt <= f_init {
+        params
+    } else {
+        init
+    };
+
+    let (c, b, ar, ma, sigma) = spec.unpack(&chosen);
+    let (t_mat, z, selection, m) = varma_state_space(k, &ar, &ma);
+    let filtered =
+        varma_kalman_filter(&y_vecs, exog, &c, &b, &t_mat, &z, &selection, &sigma, m, k)?;
+
+    let mut coefficients = Vec::with_capacity(k);
+    for eq in 0..k {
+        let mut row = vec![c[eq]];
+        for a in ar.iter() {
+            for var in 0..k {
+                row.push(a[(eq, var)]);
+            }
+        }
+        for xcol in 0..k_x {
+            row.push(b[(eq, xcol)]);
+        }
+        coefficients.push(row);
+    }
+    let ma_coefficients: Vec<Vec<Vec<f64>>> = ma
+        .iter()
+        .map(|mm| {
+            (0..k)
+                .map(|i| (0..k).map(|j| mm[(i, j)]).collect())
+                .collect()
+        })
+        .collect();
+    let mut residuals: Vec<Vec<f64>> = vec![Vec::with_capacity(t); k];
+    for err in filtered.forecast_errors.iter() {
+        for (i, row) in residuals.iter_mut().enumerate() {
+            row.push(err[i]);
+        }
+    }
+    let sigma_out: Vec<Vec<f64>> = (0..k)
+        .map(|i| (0..k).map(|j| sigma[(i, j)]).collect())
+        .collect();
+
+    let nparam = chosen.len() as f64;
+    let ll = filtered.log_likelihood;
+    Ok(VarmaxResult {
+        coefficients,
+        ma_coefficients,
+        sigma: sigma_out,
+        residuals,
+        k,
+        k_x,
+        lags,
+        ma_lags,
+        n: t,
+        log_likelihood: ll,
+        aic: -2.0 * ll + 2.0 * nparam,
+        bic: -2.0 * ll + nparam * (t as f64).ln(),
+    })
 }
 
 impl VarmaxResult {
@@ -3619,6 +4110,8 @@ impl VarmaxResult {
         }
         let mut bufs: Vec<Vec<f64>> = history.to_vec();
         let mut out: Vec<Vec<f64>> = vec![Vec::with_capacity(steps); self.k];
+        // Residual buffers for the MA term; future innovations are 0 in expectation.
+        let mut eps_bufs: Vec<Vec<f64>> = self.residuals.clone();
 
         for exog_row in exog_future.iter().take(steps) {
             let t = bufs[0].len();
@@ -3632,15 +4125,29 @@ impl VarmaxResult {
             for &xval in exog_row.iter() {
                 row.push(xval);
             }
-            for (i, coefs) in self.coefficients.iter().enumerate() {
+            let eps_len = eps_bufs.first().map(|e| e.len()).unwrap_or(0);
+            let mut preds = Vec::with_capacity(self.k);
+            for (eq, coefs) in self.coefficients.iter().enumerate() {
                 let mut pred = 0.0;
                 for (j, &c) in coefs.iter().enumerate() {
                     if j < row.len() {
                         pred += c * row[j];
                     }
                 }
+                for (lag, ma_mat) in self.ma_coefficients.iter().enumerate() {
+                    if lag < eps_len {
+                        let idx = eps_len - 1 - lag;
+                        for (var, eps_buf) in eps_bufs.iter().enumerate() {
+                            pred += ma_mat[eq][var] * eps_buf[idx];
+                        }
+                    }
+                }
+                preds.push(pred);
+            }
+            for (i, pred) in preds.into_iter().enumerate() {
                 bufs[i].push(pred);
                 out[i].push(pred);
+                eps_bufs[i].push(0.0);
             }
         }
         Ok(out)
