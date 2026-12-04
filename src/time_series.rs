@@ -2744,7 +2744,10 @@ impl Sarimax {
     ///
     /// The default is two-step OLS + SARIMA. [`.exact_mle()`](Self::exact_mle)
     /// estimates `β` and the ARMA parameters jointly on the Kalman likelihood
-    /// of the (possibly seasonally expanded) residual process.
+    /// of the (possibly seasonally expanded) residual process. `exog_coefficients[0]`
+    /// is the unconditional mean `μ`, not statsmodels' `SARIMAX(trend='c')`
+    /// AR-recursion constant `c = μ(1 − Σφ)` — the same model, reported
+    /// differently; convert with `μ = c / (1 − Σφ)` to compare.
     pub fn fit(&self, y: &[f64], x: &[Vec<f64>]) -> Result<SarimaxResult> {
         let n = y.len();
         if x.len() != n {

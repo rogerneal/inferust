@@ -2639,6 +2639,49 @@ def run_sarimax(n: int = 60, seed: int = 103) -> dict[str, Any]:
     }
 
 
+def run_sarimax_exact_mle(n: int = 150, seed: int = 107) -> dict[str, Any]:
+    """SARIMAX(1,0,0) + exog, joint Kalman MLE, pinned to statsmodels' `SARIMAX`.
+
+    statsmodels' `trend='c'` intercept is the *AR-recursion constant*
+    `c = mu * (1 - sum(phi))`, not the unconditional mean `mu`; inferust's
+    `Sarimax::exact_mle` reports `mu` directly (consistent with `Arima`'s
+    convention elsewhere in this crate). The Rust test converts between the
+    two before comparing, since they're the same model, just reported
+    differently.
+    """
+    from statsmodels.tsa.statespace.sarimax import SARIMAX
+
+    rng = _lcg(seed)
+    exog = np.array([[rng.standard_normal(), rng.standard_normal()] for _ in range(n)])
+    beta = np.array([1.5, -0.8])
+    phi = 0.6
+    const = 2.0
+    y = np.zeros(n)
+    eps = np.array([0.5 * rng.standard_normal() for _ in range(n)])
+    for t in range(n):
+        ar_term = phi * (y[t - 1] - const - exog[t - 1] @ beta) if t > 0 else 0.0
+        y[t] = const + exog[t] @ beta + ar_term + eps[t]
+
+    res = SARIMAX(y, exog=exog, order=(1, 0, 0), trend="c").fit(disp=False)
+    mu = float(res.params[0] / (1.0 - res.params[3]))
+
+    return {
+        "kind": "sarimax_exact_mle",
+        "dataset": {
+            "n": n,
+            "seed": seed,
+            "order": [1, 0, 0],
+            "y": _to_list(y),
+            "x": _matrix(exog),
+        },
+        "mu": mu,
+        "exog_coefficients": _to_list(res.params[1:3]),
+        "ar_coefficients": _to_list(res.params[3:4]),
+        "sigma2": float(res.params[4]),
+        "log_likelihood": float(res.llf),
+    }
+
+
 def run_vecm(n: int = 80, seed: int = 104, lags: int = 1) -> dict[str, Any]:
     """VECM Johansen eigenvalues, β/α/Γ pinned to statsmodels' `VECM`.
 
@@ -2882,6 +2925,7 @@ def main() -> None:
     emit(out, "imputation_mice_small", run_imputation_mice())
     emit(out, "treatment_ipw_small", run_treatment_ipw(n=80, seed=102))
     emit(out, "sarimax_small", run_sarimax(n=60, seed=103))
+    emit(out, "sarimax_exact_mle", run_sarimax_exact_mle(n=150, seed=107))
     emit(out, "vecm_small", run_vecm(n=80, seed=104))
     emit(out, "varmax_small", run_varmax(n=50, seed=105))
 
