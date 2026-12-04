@@ -723,7 +723,7 @@ def run_granger(seed: int) -> dict[str, Any]:
     y, x = dataset_granger(150, seed)
     # statsmodels expects shape (n, 2): first column = caused, second = cause.
     data = np.column_stack([y, x])
-    result = grangercausalitytests(data, maxlag=[2], verbose=False)
+    result = grangercausalitytests(data, maxlag=[2])
     f_stat, p_val, _, _ = result[2][0]["ssr_ftest"]
     return {
         "kind": "granger_causality",
@@ -1395,6 +1395,32 @@ def run_gee_poisson(n: int, k: int, seed: int) -> dict[str, Any]:
         "pvalues": _to_list(res.pvalues),
         "rho": rho,
         "llf": float(res.llf) if res.llf is not None else float("nan"),
+    }
+
+
+def run_gee_poisson_small(n: int, k: int, seed: int) -> dict[str, Any]:
+    """Smaller GEE Poisson/exchangeable fixture, 10-obs groups (not 10 groups)."""
+    from statsmodels.genmod.cov_struct import Exchangeable
+    from statsmodels.genmod.families import Poisson
+    from statsmodels.genmod.generalized_estimating_equations import GEE
+
+    x, y = dataset_poisson(n, k, seed)
+    xc = sm.add_constant(x, has_constant="add")
+    groups = np.array([i // 10 for i in range(n)], dtype=int)
+    res = GEE(y, xc, groups=groups, family=Poisson(), cov_struct=Exchangeable()).fit()
+    return {
+        "kind": "gee_small",
+        "dataset": {
+            "n": n,
+            "k": k,
+            "seed": seed,
+            "groups": groups.tolist(),
+            **_xy_payload(x, y),
+        },
+        "params": _to_list(res.params),
+        "bse": _to_list(res.bse),
+        "zvalues": _to_list(res.tvalues),
+        "pvalues": _to_list(res.pvalues),
     }
 
 
@@ -2816,6 +2842,7 @@ def main() -> None:
     emit(out, "ordered_logit_small", run_ordered_logit(n=200, k=2, seed=47))
     emit(out, "zip_small", run_zip(n=200, k=2, seed=48))
     emit(out, "gee_poisson", run_gee_poisson(n=200, k=2, seed=49))
+    emit(out, "gee_small", run_gee_poisson_small(n=120, k=2, seed=49))
 
     # Power analysis, proportions, two-way ANOVA (0.2.0)
     emit(out, "power", run_power())
