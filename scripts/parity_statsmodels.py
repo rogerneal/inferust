@@ -2613,88 +2613,40 @@ def run_sarimax(n: int = 60, seed: int = 103) -> dict[str, Any]:
     }
 
 
-def _johansen_inferust(series: list[np.ndarray], lags: int = 0) -> dict[str, Any]:
-    """Johansen eigenvalues / trace stats matching ``Vecm`` (lags=0 path)."""
-    k = len(series)
-    t = len(series[0])
-    p = lags
-    n = t - p - 1
-    dy = np.array(
-        [[series[v][i + 1] - series[v][i] for v in range(k)] for i in range(t - 1)],
-        dtype=np.float64,
-    )
-    # lags == 0: raw ΔY_t and Y_{t-1}.
-    r0 = dy[p:, :]
-    r1 = np.column_stack([s[p : t - 1] for s in series])
+def run_vecm(n: int = 80, seed: int = 104, lags: int = 1) -> dict[str, Any]:
+    """VECM Johansen eigenvalues, β/α/Γ pinned to statsmodels' `VECM`.
 
-    def moment(r: np.ndarray) -> np.ndarray:
-        return (r.T @ r) / n
+    `deterministic="nc"` (no constant/trend) and `det_order=-1`, matching
+    inferust's `Vecm`, which has no deterministic-term support yet.
+    """
+    from statsmodels.tsa.vector_ar.vecm import VECM, coint_johansen
 
-    s00 = moment(r0)
-    s11 = moment(r1)
-    s01 = (r0.T @ r1) / n
-    s10 = (r1.T @ r0) / n
-
-    def regularized_inv(m: np.ndarray) -> np.ndarray:
-        try:
-            return np.linalg.inv(m)
-        except np.linalg.LinAlgError:
-            scale = max(abs(np.trace(m)), 1.0) * 1e-10
-            return np.linalg.inv(m + np.eye(m.shape[0]) * scale)
-
-    m = regularized_inv(s11) @ s10 @ regularized_inv(s00) @ s01
-    m_sym = 0.5 * (m + m.T)
-    eigvals, _ = np.linalg.eigh(m_sym)
-    eigvals = np.abs(np.sort(eigvals)[::-1])
-    trace = [
-        float(
-            -(n)
-            * np.sum(np.log(1.0 - np.clip(eigvals[r0:], 0.0, 0.9999)))
-        )
-        for r0 in range(k)
-    ]
-    return {
-        "eigenvalues": _to_list(eigvals),
-        "trace_statistics": trace,
-        "n": int(n),
-        "k": int(k),
-    }
-
-
-def run_vecm(n: int = 80, seed: int = 104) -> dict[str, Any]:
-    """VECM Johansen eigenvalues pinned to inferust's reduced-rank path."""
     rng = _lcg(seed)
     w = np.cumsum([rng.standard_normal() for _ in range(n)])
     y1 = w + np.array([0.3 * rng.standard_normal() for _ in range(n)])
     y2 = 1.5 * w + np.array([0.3 * rng.standard_normal() for _ in range(n)])
-    joh = _johansen_inferust([y1, y2], lags=0)
+    data = np.column_stack([y1, y2])
 
-    # Optional statsmodels reference (may diverge; documented in parity.md).
-    sm_ref = None
-    try:
-        from statsmodels.tsa.vector_ar.vecm import coint_johansen
-
-        sm_res = coint_johansen(np.column_stack([y1, y2]), det_order=-1, k_ar_diff=0)
-        sm_ref = {
-            "eigenvalues": _to_list(sm_res.eig),
-            "trace_statistics": _to_list(sm_res.lr1),
-        }
-    except Exception:  # pragma: no cover - optional
-        sm_ref = None
+    joh = coint_johansen(data, det_order=-1, k_ar_diff=lags)
+    fit = VECM(data, k_ar_diff=lags, coint_rank=1, deterministic="nc").fit()
 
     return {
         "kind": "vecm",
         "dataset": {
             "n": n,
             "seed": seed,
-            "lags": 0,
+            "lags": lags,
             "rank": 1,
             "series": [_to_list(y1), _to_list(y2)],
         },
-        "eigenvalues": joh["eigenvalues"],
-        "trace_statistics": joh["trace_statistics"],
-        "effective_n": joh["n"],
-        "statsmodels_coint_johansen": sm_ref,
+        "eigenvalues": _to_list(joh.eig),
+        "trace_statistics": _to_list(joh.lr1),
+        "beta": fit.beta.T.tolist(),
+        "alpha": fit.alpha.tolist(),
+        "gamma": [
+            fit.gamma[:, lag * fit.neqs : (lag + 1) * fit.neqs].tolist()
+            for lag in range(lags)
+        ],
     }
 
 
