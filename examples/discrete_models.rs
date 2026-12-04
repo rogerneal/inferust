@@ -29,7 +29,7 @@ fn main() -> inferust::Result<()> {
     let mnlogit = MultinomialLogit::new().fit(&x, &classes)?;
     println!(
         "Class probabilities for first row: {:?}",
-        mnlogit.predict_proba(&x)[0]
+        mnlogit.predict_proba(&x)?[0]
     );
     Ok(())
 }

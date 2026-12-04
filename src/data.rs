@@ -236,6 +236,151 @@ impl DesignMatrices {
     }
 }
 
+/// The predictor encoding learned from a formula fit.
+///
+/// A schema retains categorical levels and column order, so new data is always
+/// transformed exactly as the training data was. Use it for out-of-sample
+/// prediction instead of rebuilding a formula design from the new frame.
+#[derive(Debug, Clone)]
+pub struct FormulaSchema {
+    formula: Formula,
+    categorical_levels: BTreeMap<String, CategoricalLevels>,
+    predictor_names: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum CategoricalLevels {
+    Numeric(Vec<f64>),
+    Labels(Vec<String>),
+}
+
+/// A model result paired with the formula schema that produced its design.
+#[derive(Debug, Clone)]
+pub struct FormulaFit<R> {
+    pub result: R,
+    pub schema: FormulaSchema,
+}
+
+impl<R: ModelResult> FormulaFit<R> {
+    /// Predict from a frame containing only predictor columns.
+    pub fn predict(&self, frame: &DataFrame) -> Result<Prediction> {
+        let design = self.schema.predictors(frame)?;
+        self.result.predict(&design.x)
+    }
+
+    /// Predict with a Wald interval from predictor-only data.
+    pub fn predict_interval(&self, frame: &DataFrame, alpha: f64) -> Result<Prediction> {
+        let design = self.schema.predictors(frame)?;
+        self.result.predict_interval(&design.x, alpha)
+    }
+}
+
+impl FormulaSchema {
+    /// Original parsed formula, including its response name.
+    pub fn formula(&self) -> &Formula {
+        &self.formula
+    }
+
+    /// Names of the encoded predictor columns, excluding any intercept.
+    pub fn predictor_names(&self) -> &[String] {
+        &self.predictor_names
+    }
+
+    /// Transform a predictor-only frame using the levels learned during fitting.
+    pub fn predictors(&self, frame: &DataFrame) -> Result<DesignMatrices> {
+        let nrows = frame.nrows();
+        if nrows == 0 {
+            return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+        }
+        let mut x = vec![Vec::new(); nrows];
+        let mut predictor_names = Vec::new();
+        let mut offset = None;
+        for term in &self.formula.terms {
+            match term {
+                FormulaTerm::Numeric(col) => {
+                    let values = frame.column(col)?;
+                    predictor_names.push(col.clone());
+                    for (row, value) in values.iter().enumerate() {
+                        x[row].push(*value);
+                    }
+                }
+                FormulaTerm::Categorical(col) => {
+                    let levels = self.categorical_levels.get(col).ok_or_else(|| {
+                        InferustError::InvalidInput(format!("missing fitted levels for `{col}`"))
+                    })?;
+                    match levels {
+                        CategoricalLevels::Numeric(levels) => {
+                            let values = frame.column(col)?;
+                            for &value in values {
+                                if !levels
+                                    .iter()
+                                    .any(|level| (value - level).abs() < f64::EPSILON)
+                                {
+                                    return Err(InferustError::InvalidInput(format!(
+                                        "unseen category {value} in `{col}`"
+                                    )));
+                                }
+                            }
+                            for &level in levels.iter().skip(usize::from(self.formula.intercept)) {
+                                predictor_names.push(format!("{col}[T.{level}]"));
+                                for row in 0..nrows {
+                                    x[row].push(f64::from(
+                                        (values[row] - level).abs() < f64::EPSILON,
+                                    ));
+                                }
+                            }
+                        }
+                        CategoricalLevels::Labels(levels) => {
+                            let values = frame.categorical_column(col)?;
+                            for value in values {
+                                if !levels.contains(value) {
+                                    return Err(InferustError::InvalidInput(format!(
+                                        "unseen category `{value}` in `{col}`"
+                                    )));
+                                }
+                            }
+                            for level in levels.iter().skip(usize::from(self.formula.intercept)) {
+                                predictor_names.push(format!("{col}[T.{level}]"));
+                                for row in 0..nrows {
+                                    x[row].push(f64::from(values[row] == *level));
+                                }
+                            }
+                        }
+                    }
+                }
+                FormulaTerm::Interaction(a, b) => {
+                    let left = frame.column(a)?;
+                    let right = frame.column(b)?;
+                    predictor_names.push(format!("{a}:{b}"));
+                    for row in 0..nrows {
+                        x[row].push(left[row] * right[row]);
+                    }
+                }
+                FormulaTerm::Transform(func, col) => {
+                    let values = frame.transformed_column(func, col)?;
+                    predictor_names.push(format!("{func}({col})"));
+                    for (row, value) in values.iter().enumerate() {
+                        x[row].push(*value);
+                    }
+                }
+                FormulaTerm::Offset(col) => offset = Some(frame.column(col)?.to_vec()),
+            }
+        }
+        if predictor_names != self.predictor_names {
+            return Err(InferustError::InvalidInput(
+                "prediction design does not match the fitted formula schema".into(),
+            ));
+        }
+        Ok(DesignMatrices {
+            x,
+            y: Vec::new(),
+            predictor_names,
+            intercept: self.formula.intercept,
+            offset,
+        })
+    }
+}
+
 /// Minimal named-column data frame for formula-based fitting.
 #[derive(Debug, Clone, Default)]
 pub struct DataFrame {
@@ -367,6 +512,39 @@ impl DataFrame {
         self.design_matrices_with_categorical(formula, &[])
     }
 
+    /// Learn a reusable predictor schema from this frame and formula.
+    pub fn formula_schema(&self, formula: &str) -> Result<FormulaSchema> {
+        let parsed = Formula::parse(formula)?;
+        // Build the training design first so schema column names are guaranteed
+        // to match the model-fitting path.
+        let design = self.design_matrices(formula)?;
+        let mut categorical_levels = BTreeMap::new();
+        for term in &parsed.terms {
+            if let FormulaTerm::Categorical(column) = term {
+                if let Some(values) = self.columns.get(column) {
+                    let mut levels = values.clone();
+                    levels.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    levels.dedup_by(|a, b| (*a - *b).abs() < f64::EPSILON);
+                    categorical_levels.insert(column.clone(), CategoricalLevels::Numeric(levels));
+                } else if let Some(values) = self.categorical_columns.get(column) {
+                    let mut levels = values.clone();
+                    levels.sort();
+                    levels.dedup();
+                    categorical_levels.insert(column.clone(), CategoricalLevels::Labels(levels));
+                } else {
+                    return Err(InferustError::InvalidInput(format!(
+                        "unknown column `{column}`"
+                    )));
+                }
+            }
+        }
+        Ok(FormulaSchema {
+            formula: parsed,
+            categorical_levels,
+            predictor_names: design.predictor_names,
+        })
+    }
+
     /// Build design matrices, treating columns in `categorical` as one-hot encoded
     /// in addition to any `C(...)` terms in the formula.
     ///
@@ -388,7 +566,13 @@ impl DataFrame {
                 FormulaTerm::Numeric(col) => {
                     let is_cat = extra_categorical.contains(&col.as_str());
                     if is_cat {
-                        self.expand_categorical(col, nrows, &mut x, &mut predictor_names)?;
+                        self.expand_categorical(
+                            col,
+                            nrows,
+                            f.intercept,
+                            &mut x,
+                            &mut predictor_names,
+                        )?;
                     } else {
                         let col_data = self.column(col)?;
                         predictor_names.push(col.clone());
@@ -398,7 +582,7 @@ impl DataFrame {
                     }
                 }
                 FormulaTerm::Categorical(col) => {
-                    self.expand_categorical(col, nrows, &mut x, &mut predictor_names)?;
+                    self.expand_categorical(col, nrows, f.intercept, &mut x, &mut predictor_names)?;
                 }
                 FormulaTerm::Interaction(a, b) => {
                     let col_a = self.column(a)?;
@@ -435,6 +619,7 @@ impl DataFrame {
         &self,
         col: &str,
         nrows: usize,
+        drop_reference: bool,
         x: &mut [Vec<f64>],
         names: &mut Vec<String>,
     ) -> Result<()> {
@@ -442,7 +627,7 @@ impl DataFrame {
             let mut levels = data.clone();
             levels.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             levels.dedup_by(|a, b| (*a - *b).abs() < f64::EPSILON);
-            for &level in levels.iter().skip(1) {
+            for &level in levels.iter().skip(usize::from(drop_reference)) {
                 names.push(format!("{col}[T.{level}]"));
                 for row in 0..nrows {
                     x[row].push(f64::from((data[row] - level).abs() < f64::EPSILON));
@@ -455,7 +640,7 @@ impl DataFrame {
             let mut levels = data.clone();
             levels.sort();
             levels.dedup();
-            for level in levels.iter().skip(1) {
+            for level in levels.iter().skip(usize::from(drop_reference)) {
                 names.push(format!("{col}[T.{level}]"));
                 for row in 0..nrows {
                     x[row].push(f64::from(data[row] == *level));
@@ -543,6 +728,21 @@ impl DataFrame {
             builder = builder.no_intercept();
         }
         builder.fit(&d.x, &d.y)
+    }
+
+    /// Fit OLS and retain the formula schema for safe predictor-only
+    /// out-of-sample prediction.
+    pub fn fit_ols(&self, formula: &str) -> Result<FormulaFit<OlsResult>> {
+        let schema = self.formula_schema(formula)?;
+        let d = self.design_matrices(formula)?;
+        let mut builder = Ols::new().with_feature_names(d.predictor_names);
+        if !d.intercept {
+            builder = builder.no_intercept();
+        }
+        Ok(FormulaFit {
+            result: builder.fit(&d.x, &d.y)?,
+            schema,
+        })
     }
 
     /// Fit OLS with explicit extra categorical columns (in addition to `C()` in the formula).
@@ -867,6 +1067,48 @@ mod tests {
         use super::FormulaTerm;
         let f = Formula::parse("y ~ C(group) + x1").unwrap();
         assert!(f.terms.contains(&FormulaTerm::Categorical("group".into())));
+    }
+
+    #[test]
+    fn fitted_formula_schema_predicts_subset_of_training_categories() {
+        let training = DataFrame::new()
+            .with_column("y", vec![1.0, 2.0, 11.0, 12.0])
+            .unwrap()
+            .with_categorical_column("group", vec!["A", "A", "B", "B"])
+            .unwrap();
+        let fitted = training.fit_ols("y ~ C(group)").unwrap();
+        let new_data = DataFrame::new()
+            .with_categorical_column("group", vec!["B", "B"])
+            .unwrap();
+
+        let prediction = fitted.predict(&new_data).unwrap();
+        assert_eq!(prediction.mean, vec![11.5, 11.5]);
+    }
+
+    #[test]
+    fn fitted_formula_schema_rejects_unseen_category() {
+        let training = DataFrame::new()
+            .with_column("y", vec![1.0, 2.0, 11.0, 12.0])
+            .unwrap()
+            .with_categorical_column("group", vec!["A", "A", "B", "B"])
+            .unwrap();
+        let fitted = training.fit_ols("y ~ C(group)").unwrap();
+        let new_data = DataFrame::new()
+            .with_categorical_column("group", vec!["C"])
+            .unwrap();
+
+        assert!(fitted.predict(&new_data).is_err());
+    }
+
+    #[test]
+    fn no_intercept_categorical_formula_keeps_all_levels() {
+        let training = DataFrame::new()
+            .with_column("y", vec![1.0, 2.0, 11.0, 12.0])
+            .unwrap()
+            .with_categorical_column("group", vec!["A", "A", "B", "B"])
+            .unwrap();
+        let design = training.design_matrices("y ~ C(group) - 1").unwrap();
+        assert_eq!(design.predictor_names, vec!["group[T.A]", "group[T.B]"]);
     }
 
     #[test]

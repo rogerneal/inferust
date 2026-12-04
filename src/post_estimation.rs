@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use statrs::distribution::{ContinuousCDF, Normal};
+use statrs::distribution::{ContinuousCDF, Normal, StudentsT};
 
 use crate::discrete::{NegativeBinomialResult, ProbitResult};
 use crate::error::{InferustError, Result};
@@ -150,9 +150,33 @@ fn linear_predictor(row: &[f64], coefficients: &[f64], names: &[String]) -> f64 
     eta
 }
 
+pub(crate) fn validate_prediction_rows(
+    x: &[Vec<f64>],
+    coefficients: &[f64],
+    names: &[String],
+) -> Result<()> {
+    let offset = usize::from(names.first().is_some_and(|name| name == "const"));
+    let expected = coefficients.len().saturating_sub(offset);
+    for (i, row) in x.iter().enumerate() {
+        if row.len() != expected {
+            return Err(InferustError::InvalidInput(format!(
+                "prediction row {i} has {} columns; expected {expected}",
+                row.len()
+            )));
+        }
+        if row.iter().any(|value| !value.is_finite()) {
+            return Err(InferustError::InvalidInput(format!(
+                "prediction row {i} contains a non-finite value"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn mean_from_linear(result: &impl ModelResult, x: &[Vec<f64>]) -> Result<Prediction> {
     let coefs = result.coefficients();
     let names = result.feature_names();
+    validate_prediction_rows(x, &coefs, &names)?;
     let mean = x
         .iter()
         .map(|row| linear_predictor(row, &coefs, &names))
@@ -199,6 +223,7 @@ fn wald_from_cov(
     alpha: f64,
     transform: impl Fn(f64) -> f64,
 ) -> Result<Prediction> {
+    validate_prediction_rows(x, coefficients, names)?;
     let z = normal_critical(alpha)?;
     let mut mean = Vec::with_capacity(x.len());
     let mut se = Vec::with_capacity(x.len());
@@ -237,17 +262,30 @@ impl ModelResult for OlsResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(OlsResult::predict(self, x)))
+        Ok(Prediction::from_mean(self.try_predict(x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
-        wald_from_cov(
+        let mut prediction = wald_from_cov(
             x,
             &self.coefficients,
             &self.feature_names,
             &self.covariance_matrix,
             alpha,
             |eta| eta,
-        )
+        )?;
+        if self.covariance.uses_t_distribution() {
+            let critical = StudentsT::new(0.0, 1.0, self.df_resid as f64)
+                .map_err(|_| InferustError::InvalidInput("invalid degrees of freedom".into()))?
+                .inverse_cdf(1.0 - alpha / 2.0);
+            let mean = prediction.mean.clone();
+            let se = prediction
+                .se
+                .as_ref()
+                .expect("Wald prediction has standard errors");
+            prediction.lower = Some(mean.iter().zip(se).map(|(m, s)| m - critical * s).collect());
+            prediction.upper = Some(mean.iter().zip(se).map(|(m, s)| m + critical * s).collect());
+        }
+        Ok(prediction)
     }
 }
 
@@ -265,7 +303,7 @@ impl ModelResult for LogisticResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(self.predict_proba(x)))
+        Ok(Prediction::from_mean(self.predict_proba(x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
         wald_from_cov(
@@ -293,7 +331,7 @@ impl ModelResult for PoissonResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(PoissonResult::predict(self, x)))
+        Ok(Prediction::from_mean(PoissonResult::predict(self, x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
         wald_from_cov(
@@ -321,7 +359,7 @@ impl ModelResult for GammaResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(GammaResult::predict(self, x)))
+        Ok(Prediction::from_mean(GammaResult::predict(self, x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
         let ivs = self.predict_mean_intervals(x, alpha)?;
@@ -350,7 +388,7 @@ impl ModelResult for InverseGaussianResult {
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
         Ok(Prediction::from_mean(InverseGaussianResult::predict(
             self, x,
-        )))
+        )?))
     }
 }
 

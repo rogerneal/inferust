@@ -26,6 +26,8 @@ pub struct ProbitResult {
     pub bic: f64,
     pub feature_names: Vec<String>,
     pub iterations: usize,
+    /// Whether Fisher scoring met the configured coefficient-update tolerance.
+    pub converged: bool,
 }
 
 /// Binary probit estimator using IRLS (Newton-Raphson / Fisher scoring).
@@ -94,6 +96,16 @@ impl Probit {
     /// Working response: zᵢ = ηᵢ + (yᵢ − Φ(ηᵢ)) / φ(ηᵢ)
     pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<ProbitResult> {
         validate_binary(x, y)?;
+        if self.max_iter == 0 {
+            return Err(InferustError::InvalidInput(
+                "max_iter must be at least 1".into(),
+            ));
+        }
+        if !self.tolerance.is_finite() || self.tolerance <= 0.0 {
+            return Err(InferustError::InvalidInput(
+                "tolerance must be positive and finite".into(),
+            ));
+        }
         let n = y.len();
         let k = x[0].len() + 1;
         let normal = Normal::new(0.0, 1.0)
@@ -108,6 +120,7 @@ impl Probit {
         }
         let mut beta = DVector::zeros(k);
         let mut iterations = 0;
+        let mut converged = false;
 
         for _iter in 0..self.max_iter {
             iterations += 1;
@@ -127,10 +140,10 @@ impl Probit {
             let delta = (&new_beta - &beta).norm();
             beta = new_beta;
             if delta < self.tolerance {
+                converged = true;
                 break;
             }
         }
-
         // Final fitted values and log-likelihood
         let eta_final = mat_vec_mul(&x_mat, &beta);
         let fitted_probabilities: Vec<f64> = eta_final.iter().map(|&e| normal.cdf(e)).collect();
@@ -150,7 +163,14 @@ impl Probit {
         let info = accumulate_xtwx(&x_mat, &w_f, k);
         let mut cov = info.try_inverse().ok_or(InferustError::SingularMatrix)?;
         if !matches!(self.covariance, CovType::Nonrobust) {
-            let factors: Vec<f64> = (0..n).map(|i| y[i] - fitted_probabilities[i]).collect();
+            // The probit score is X * phi(eta) * (y - mu) / (mu * (1 - mu)),
+            // not the canonical-link logistic score X * (y - mu).
+            let factors: Vec<f64> = (0..n)
+                .map(|i| {
+                    let mu = fitted_probabilities[i].clamp(1e-9, 1.0 - 1e-9);
+                    pdf_f[i] * (y[i] - fitted_probabilities[i]) / (mu * (1.0 - mu))
+                })
+                .collect();
             let scores: Vec<Vec<f64>> = (0..n)
                 .map(|i| (0..k).map(|j| x_mat[(i, j)] * factors[i]).collect())
                 .collect();
@@ -211,6 +231,7 @@ impl Probit {
             bic,
             feature_names,
             iterations,
+            converged,
         })
     }
 }
@@ -219,6 +240,13 @@ impl ProbitResult {
     pub fn predict_proba(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
         let normal = Normal::new(0.0, 1.0)
             .map_err(|_| InferustError::InvalidInput("normal distribution".into()))?;
+        let expected = self.coefficients.len().saturating_sub(1);
+        if let Some((i, row)) = x.iter().enumerate().find(|(_, row)| row.len() != expected) {
+            return Err(InferustError::InvalidInput(format!(
+                "prediction row {i} has {} columns; expected {expected}",
+                row.len()
+            )));
+        }
         Ok(x.iter()
             .map(|row| normal.cdf(linear(row, &self.coefficients)))
             .collect())
@@ -733,10 +761,21 @@ impl MultinomialLogit {
 impl MultinomialLogitResult {
     /// Predicted class probabilities for each row of `x`.
     /// Returns a Vec of length n, each element a Vec of length K.
-    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
+        // `q` must come from the fitted coefficients, not from `x[0].len()`:
+        // sizing it from the caller's row width would misalign the flattened
+        // `theta` vector against `self.coefficients` whenever a row doesn't
+        // match the training width.
+        let km1 = self.classes.len().saturating_sub(1);
+        let q = self.coefficients.first().map_or(1, |coefs| coefs.len());
+        let expected = q.saturating_sub(1);
+        if let Some((i, row)) = x.iter().enumerate().find(|(_, row)| row.len() != expected) {
+            return Err(InferustError::InvalidInput(format!(
+                "prediction row {i} has {} columns; expected {expected}",
+                row.len()
+            )));
+        }
         let n = x.len();
-        let q = if x.is_empty() { 1 } else { x[0].len() + 1 };
-        let km1 = self.classes.len() - 1;
         // Flatten coefficients into theta vector
         let mut theta = DVector::zeros(km1 * q);
         for (k, coefs) in self.coefficients.iter().enumerate() {
@@ -751,7 +790,7 @@ impl MultinomialLogitResult {
                 x_mat[(i, j + 1)] = v;
             }
         }
-        softmax_probs(&x_mat, &theta, n, q, km1)
+        Ok(softmax_probs(&x_mat, &theta, n, q, km1))
     }
 }
 
@@ -980,8 +1019,15 @@ impl OrderedLogit {
 }
 
 impl OrderedLogitResult {
-    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Vec<Vec<f64>> {
-        x.iter()
+    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
+        let expected = self.coefficients.len();
+        if let Some((i, row)) = x.iter().enumerate().find(|(_, row)| row.len() != expected) {
+            return Err(InferustError::InvalidInput(format!(
+                "prediction row {i} has {} columns; expected {expected}",
+                row.len()
+            )));
+        }
+        Ok(x.iter()
             .map(|row| {
                 let eta: f64 = row
                     .iter()
@@ -1003,7 +1049,7 @@ impl OrderedLogitResult {
                 probs.iter_mut().for_each(|p| *p /= total);
                 probs
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -1518,6 +1564,13 @@ mod tests {
     }
 
     #[test]
+    fn probit_rejects_zero_iteration_budget() {
+        let x = vec![vec![0.0], vec![1.0], vec![2.0], vec![3.0]];
+        let y = vec![0.0, 0.0, 1.0, 1.0];
+        assert!(Probit::new().max_iter(0).fit(&x, &y).is_err());
+    }
+
+    #[test]
     fn probit_irls_gives_se_and_pvalues() {
         let x = vec![
             vec![-2.0],
@@ -1568,6 +1621,15 @@ mod tests {
     }
 
     #[test]
+    fn multinomial_predict_proba_rejects_wrong_width() {
+        let x = vec![vec![0.0], vec![1.0], vec![2.0], vec![3.0]];
+        let y = vec![0, 1, 2, 0];
+        let fit = MultinomialLogit::new().fit(&x, &y).unwrap();
+        assert!(fit.predict_proba(&[vec![]]).is_err());
+        assert!(fit.predict_proba(&[vec![1.0, 2.0]]).is_err());
+    }
+
+    #[test]
     fn multinomial_softmax_returns_valid_probabilities() {
         let x = vec![
             vec![0.0],
@@ -1582,7 +1644,7 @@ mod tests {
         ];
         let y = vec![0, 1, 2, 0, 1, 2, 0, 1, 2];
         let fit = MultinomialLogit::new().fit(&x, &y).unwrap();
-        let probs = fit.predict_proba(&x);
+        let probs = fit.predict_proba(&x).unwrap();
         assert_eq!(probs[0].len(), 3);
         for p in &probs {
             let s: f64 = p.iter().sum();
@@ -1624,9 +1686,11 @@ mod tests {
         assert!(fit.log_likelihood < 0.0);
         // Positive coefficient: larger x → higher class
         assert!(fit.coefficients[0] > 0.0, "expected positive slope");
-        let probs = fit.predict_proba(&[vec![-2.0], vec![2.5]]);
+        let probs = fit.predict_proba(&[vec![-2.0], vec![2.5]]).unwrap();
         assert!(probs[0][0] > probs[0][2], "low x should favor class 0");
         assert!(probs[1][2] > probs[1][0], "high x should favor class 2");
+        assert!(fit.predict_proba(&[vec![]]).is_err());
+        assert!(fit.predict_proba(&[vec![1.0, 2.0]]).is_err());
     }
 
     #[test]
