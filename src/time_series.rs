@@ -2440,10 +2440,10 @@ impl SarimaResult {
                     }
                 }
             }
-            for i in 0..ps {
+            for (i, &coef) in self.seasonal_ar.iter().take(ps).enumerate() {
                 let lag = (i + 1) * s;
                 if t >= lag {
-                    pred += self.seasonal_ar[i] * buf[t - lag];
+                    pred += coef * buf[t - lag];
                 }
             }
             // Seasonal MA: only in-sample residuals contribute
