@@ -121,314 +121,9 @@ let frame = DataFrame::new()
 let result = frame.ols("score ~ hours + gpa").unwrap();
 ```
 
-Formula support includes numeric `response ~ x1 + x2` terms, treatment dummy expansion for numeric-coded or string categorical columns with `C(group)`, interactions, offsets, and no-intercept formulas. Intercepts are handled by the model builders. The same frame also fits `gamma`, `glm(family)`, `robust`, `panel_fe` / `panel_re`, and `mixed`, and can `predict` / `predict_interval` from a fitted result.
+Formula support includes numeric `response ~ x1 + x2` terms, treatment dummy expansion for numeric-coded or string categorical columns with `C(group)`, interactions, offsets, and no-intercept formulas. The same frame also fits `gamma`, `glm(family)`, `quantile`, `robust`, `panel_fe` / `panel_re`, and `mixed`, and can `predict` / `predict_interval` from a fitted result.
 
-```rust
-let frame = DataFrame::new()
-    .with_column("score", vec![55.0, 70.0, 80.0, 90.0]).unwrap()
-    .with_column("hours", vec![2.0, 5.0, 8.0, 11.0]).unwrap()
-    .with_categorical_column("classroom", vec!["A", "B", "A", "C"]).unwrap();
-
-let result = frame.ols(inferust::formula!(score ~ hours + C(classroom))).unwrap();
-```
-
-Formula transforms support `log(x)`, `sqrt(x)`, and `exp(x)`. Use
-`frame.drop_missing()` to remove rows containing `NaN` in numeric columns before
-building design matrices.
-
-For Polars users, collect a Utf8/Categorical column into `Vec<String>` or
-`Vec<&str>` and pass it to `with_categorical_column`; inferust keeps Polars
-optional rather than forcing it as a dependency.
-
-### Weighted least squares
-
-```rust
-use inferust::regression::Wls;
-
-let weights = vec![1.0, 0.8, 1.2, 1.5];
-let result = Wls::new()
-    .with_feature_names(vec!["hours_studied".into(), "prior_gpa".into()])
-    .fit(&x, &y, &weights)
-    .unwrap();
-
-result.print_summary();
-```
-
-### Quantile regression
-
-```rust
-use inferust::regression::QuantileRegression;
-
-let result = QuantileRegression::new(0.5)
-    .with_feature_names(vec!["hours_studied".into(), "prior_gpa".into()])
-    .fit(&x, &y)
-    .unwrap();
-
-let intervals = result.confidence_intervals(0.05).unwrap();
-result.print_summary();
-```
-
-Formula users can call `frame.quantile("score ~ hours + gpa", 0.5)`, matching
-the common `statsmodels.formula.api.quantreg(...).fit(q=0.5)` workflow.
-
-### GAM, IV, and state-space starters
-
-```rust
-use inferust::gam::{GaussianGam, SplineTerm};
-
-let gam = GaussianGam::new()
-    .smooth(SplineTerm::cubic(0, vec![2.0, 4.0]).named("s(hours)"))
-    .fit(&x, &y)
-    .unwrap();
-
-let smooth_predictions = gam.predict(&x).unwrap();
-```
-
-```rust
-use inferust::gmm::Iv2Sls;
-
-let iv = Iv2Sls::new()
-    .with_feature_names(vec!["price".into()])
-    .fit(&x, &y, &instruments)
-    .unwrap();
-```
-
-```rust
-use inferust::statespace::LocalLevel;
-
-let state = LocalLevel::new(0.25, 0.05).fit(&y).unwrap();
-let next = state.forecast(3).unwrap();
-```
-
-### Discrete, multivariate, and treatment effects
-
-```rust
-use inferust::discrete::{OrderedLogit, ZeroInflatedPoisson};
-
-let ordered = OrderedLogit::new().fit(&x, &ordinal_y).unwrap();
-let category_probabilities = ordered.predict_proba(&x);
-
-let zip = ZeroInflatedPoisson::new().fit(&x, &counts, &inflation_x).unwrap();
-```
-
-### Panel fixed and random effects
-
-```rust
-use inferust::panel::{hausman_fe_re, PanelOls};
-
-// entity FE / time FE / two-way FE (no intercept; effects absorbed)
-let fe = PanelOls::new().fit_entity_fe(&x, &y, &entities).unwrap();
-let tfe = PanelOls::new().fit_time_fe(&x, &y, &times).unwrap();
-let tw = PanelOls::new()
-    .fit_two_way_fe(&x, &y, &entities, &times)
-    .unwrap();
-
-// Swamy–Arora RE (intercept first), then Hausman FE vs RE
-let re = PanelOls::new().fit_random_effects(&x, &y, &entities).unwrap();
-let hausman = hausman_fe_re(&fe, &re).unwrap();
-```
-
-```rust
-use inferust::multivariate::{one_way_manova, pca};
-
-let manova = one_way_manova(&[group_a, group_b]).unwrap();
-let pca_result = pca(&x).unwrap();
-let scores = pca_result.transform(&x, 2).unwrap();
-```
-
-```rust
-use inferust::treatment::{balance_diagnostics, PropensityScore};
-
-let balance = balance_diagnostics(&x, &treatment).unwrap();
-let effects = PropensityScore::new().ipw(&x, &treatment, &outcome).unwrap();
-```
-
-```rust
-use inferust::contingency::{mcnemar, odds_ratio_ci, table2x2};
-use inferust::imputation::MiceImputer;
-
-let effects = table2x2([[12.0, 5.0], [4.0, 20.0]]).unwrap();
-let interval = odds_ratio_ci([[12.0, 5.0], [4.0, 20.0]], 0.05).unwrap();
-let paired = mcnemar([[20.0, 12.0], [3.0, 25.0]], true).unwrap();
-
-let filled = MiceImputer::new().fit_transform(&possibly_missing).unwrap();
-```
-
-### GLS and rolling regression
-
-```rust
-use inferust::regression::{Fgls, RollingOls};
-
-let fgls = Fgls::new()
-    .with_feature_names(vec!["x".into()])
-    .fit(&x, &y)
-    .unwrap();
-
-let rolling = RollingOls::new(12).fit(&x, &y).unwrap();
-let slopes = rolling.slopes();
-```
-
-### Logistic regression
-
-```rust
-use inferust::glm::Logistic;
-
-let result = Logistic::new()
-    .with_feature_names(vec!["x1".into(), "x2".into()])
-    .fit(&x, &binary_y)
-    .unwrap();
-
-let probabilities = result.predict_proba(&x);
-let intervals = result.confidence_intervals(0.05).unwrap();
-let odds_ratios = result.odds_ratios();
-let marginal_effects = result.average_marginal_effects();
-let marginal_effect_table = result.average_marginal_effects_summary(0.05).unwrap();
-let residuals = result.residuals();
-let metrics = result.classification_metrics(0.5).unwrap();
-let lr_test = result.likelihood_ratio_test().unwrap();
-```
-
-You can also use `DataFrame::logistic("clicked ~ visits + age")` for formula-based fitting. Logistic results expose fitted probabilities, covariance estimates, response/Pearson/deviance residuals, likelihood-ratio tests, classification metrics, and post-estimation helpers designed to mirror common `statsmodels.Logit` workflows.
-
-### Poisson regression
-
-```rust
-use inferust::glm::Poisson;
-
-let result = Poisson::new()
-    .with_feature_names(vec!["exposure".into(), "age".into()])
-    .fit(&x, &counts)
-    .unwrap();
-
-let expected_counts = result.predict(&x);
-let intervals = result.confidence_intervals(0.05).unwrap();
-let mean_intervals = result.fitted_mean_intervals(0.05).unwrap();
-let residuals = result.residuals();
-let incidence_rate_ratios = result.incidence_rate_ratios();
-let lr_test = result.likelihood_ratio_test().unwrap();
-```
-
-Poisson results include covariance estimates, fitted values, response/Pearson/deviance residuals, log-likelihood, null log-likelihood, pseudo-R², deviance, null deviance, Pearson chi-square, AIC, BIC, likelihood-ratio tests, and response-scale mean intervals. `DataFrame::poisson("count ~ exposure + age")` provides formula-based fitting.
-
-### Gamma regression
-
-```rust
-use inferust::glm::{Gamma, GammaLink};
-
-let result = Gamma::new()                       // canonical InversePower link
-    .with_feature_names(vec!["claim_age".into()])
-    .fit(&x, &positive_costs)
-    .unwrap();
-
-let log_link = Gamma::new()
-    .with_link(GammaLink::Log)
-    .fit(&x, &positive_costs)
-    .unwrap();
-
-let mean_intervals = result.fitted_mean_intervals(0.05).unwrap();
-```
-
-`Gamma` fits positive, right-skewed continuous outcomes (costs, durations, claim sizes) via IRLS, exposing the same covariance, residual, likelihood-ratio, and prediction-interval helpers as `Logistic`/`Poisson`. `GammaLink::InversePower` (default), `Log`, and `Identity` are supported.
-
-### Regularized regression
-
-```rust
-use inferust::regression::{ElasticNet, Lasso, Ridge};
-
-let ridge = Ridge::new(0.5).fit(&x, &y).unwrap();
-let lasso = Lasso::new(0.1).fit(&x, &y).unwrap();
-let elastic_net = ElasticNet::new(0.2, 0.5).fit(&x, &y).unwrap(); // l1_ratio = 0.5
-
-elastic_net.print_summary();
-```
-
-Ridge is solved in closed form; Lasso and ElasticNet use cyclical coordinate descent with soft-thresholding. None of the three penalize the intercept (the scikit-learn/glmnet convention) -  see the `regression::regularized` module docs for the exact objective and how to reproduce it in `statsmodels.OLS().fit_regularized()`.
-
-### Hypothesis tests
-
-```rust
-use inferust::hypothesis::{ttest, anova, chisq};
-
-// Paired t-test
-let before = vec![72.0, 68.0, 75.0, 80.0, 65.0];
-let after  = vec![78.0, 74.0, 80.0, 85.0, 72.0];
-ttest::paired(&before, &after).unwrap().print();
-
-// Two-sample Welch t-test
-ttest::two_sample(&group_a, &group_b).unwrap().print();
-
-// One-way ANOVA
-anova::one_way(&[&group1, &group2, &group3]).unwrap().print();
-
-// Chi-squared goodness-of-fit
-chisq::goodness_of_fit(&observed, None).unwrap().print();
-
-// Chi-squared test of independence
-chisq::independence(&contingency_table).unwrap().print();
-```
-
-### Tukey HSD and multiple-testing corrections
-
-```rust
-use inferust::hypothesis::{adjust, tukey_hsd, MultiTestMethod};
-
-// Pairwise post-hoc comparisons after a one-way ANOVA.
-let tukey = tukey_hsd(&[&group1, &group2, &group3], None, 0.05).unwrap();
-tukey.print();
-
-// Correct a family of p-values for multiple comparisons.
-let p_values = vec![0.001, 0.02, 0.03, 0.04, 0.5];
-let corrected = adjust(&p_values, 0.05, MultiTestMethod::BenjaminiHochberg).unwrap();
-corrected.print();
-```
-
-`tukey_hsd` controls the family-wise error rate across every pairwise group comparison using the studentized range distribution (Tukey-Kramer adjusted for unequal group sizes). `adjust` supports `Bonferroni`, `Holm`, `BenjaminiHochberg`, and `BenjaminiYekutieli`.
-
-### Descriptive statistics
-
-```rust
-use inferust::descriptive::Summary;
-
-let data = vec![4.2, 7.8, 5.1, 9.3, 3.6, 8.4];
-Summary::new(&data).unwrap().print();
-// ─────────────────────────────
-//  n          : 6
-//  mean       : 6.400000
-//  std        : 2.282176
-//  min        : 3.600000
-//  25%        : 4.575000
-//  50%        : 6.150000
-//  75%        : 8.250000
-//  max        : 9.300000
-//  skewness   : -0.058732
-//  kurtosis   : -1.504070
-// ─────────────────────────────
-```
-
-### Correlation
-
-```rust
-use inferust::correlation;
-
-let r = correlation::pearson(&x, &y).unwrap();
-let rs = correlation::spearman(&x, &y).unwrap();
-
-let matrix = correlation::correlation_matrix(&[hours, gpa, scores]).unwrap();
-correlation::print_correlation_matrix(&matrix, &["hours", "gpa", "scores"]);
-```
-
-### Time series and graphics
-
-```rust
-use inferust::graphics::{acf_plot_svg, PlotOptions};
-use inferust::time_series::{acf, Sarima, Varmax};
-
-let sarima = Sarima::new(1, 1, 1, 1, 1, 0, 12).fit(&series).unwrap();
-let forecast = sarima.forecast(&series, 6).unwrap();
-
-let acf_values = acf(&series, 24).unwrap();
-let svg = acf_plot_svg(&acf_values, PlotOptions::default()).unwrap();
-```
+Every other model (GLMs, GAM/IV, panel, discrete/multivariate/treatment, time series, hypothesis tests, and more) follows the same `::new().fit(&x, &y)` shape — see **[EXAMPLES.md](EXAMPLES.md)** for a runnable snippet per module, or [docs.rs](https://docs.rs/inferust) for the full API with doctested examples on every public type.
 
 ---
 
@@ -447,8 +142,6 @@ let result = Ols::new()                         // intercept on by default
 let intervals = result.confidence_intervals(0.05).unwrap();
 let influence = result.influence();
 let diagnostics = result.diagnostics().unwrap();
-let cooks_distance = influence.cooks_distance;
-let durbin_watson = diagnostics.durbin_watson;
 
 Ols::new()
     .stable()                                    // SVD solver for tougher designs
@@ -457,51 +150,17 @@ Ols::new()
     .unwrap();
 ```
 
-`OlsResult` also exposes `.predict(&x)` for out-of-sample predictions and all raw fields (`coefficients`, `residuals`, `r_squared`, `p_values`, etc.) for programmatic use.
-
-### Solver strategy
-
-`inferust` defaults to a Cholesky solve of the normal system for full-rank, well-conditioned OLS problems. This avoids the extra work of forming a full inverse for coefficient estimation and is the fastest path for typical dense data.
-
-For tougher or poorly conditioned designs, call `.stable()` or `.with_solver(OlsSolver::Svd)` to use the SVD path. For heteroskedasticity-consistent inference, use `.with_covariance(OlsCovariance::Hc0)`, `.Hc1`, `.Hc2`, `.Hc3`, or the `.robust()` HC1 shorthand. The test suite includes statsmodels-derived reference values for coefficients, classical and robust standard errors, t/z statistics, p-values, confidence intervals, leverage, internally studentized residuals, Cook's distance, DFFITS, Durbin-Watson, Jarque-Bera, residual skew/kurtosis, condition number, R², F-statistics, AIC, and BIC.
-
----
-
-## Changelog
-
-- **v0.1.17** -  IRLS performance pass (Cox PH, Probit, Gamma, ZIP EM), PACF methods,
-  discrete/GEE/mixed/robust parity fixtures, full benchmark suite.
+`inferust` defaults to a Cholesky solve of the normal system; call `.stable()` / `.with_solver(OlsSolver::Svd)` for tougher or poorly conditioned designs. `OlsResult` also exposes `.predict(&x)` and all raw fields (`coefficients`, `residuals`, `r_squared`, `p_values`, etc.) for programmatic use. The test suite pins statsmodels-derived reference values for every reported statistic.
 
 ---
 
 ## Benchmarks
 
-The repository includes reproducible benchmark scripts for comparing `inferust`
-with Python `statsmodels` on deterministic synthetic data.
-
-**OLS only** (configurable rows, features, solver):
-
-```bash
-cargo run --release --example bench_ols -- --rows 10000 --features 8 --repeats 10 --warmups 2
-cargo run --release --example bench_ols -- --solver svd --rows 10000 --features 8 --repeats 10 --warmups 2
-python scripts/bench_statsmodels.py --rows 10000 --features 8 --repeats 10 --warmups 2
-```
-
-**Full estimator suite** (~25 estimators, 10,000 rows):
-
-```bash
-cargo run --release --example bench_all
-python3 scripts/bench_all_statsmodels.py   # requires numpy, scipy, statsmodels, lifelines, pandas
-```
-
-**CI smoke benchmark** (5,000 rows, OLS + Logistic + Poisson):
-
-```bash
-cargo run --release --example bench_smoke
-```
-
-See [bench/README.md](bench/README.md) for Docker-based reproducible runs
-(`bench/Dockerfile.rust` and `bench/Dockerfile.python`).
+Reproducible benchmark scripts compare `inferust` with Python `statsmodels` on
+deterministic synthetic data (`cargo run --release --example bench_all` /
+`bench_ols` / `bench_smoke`, with matching `scripts/bench_*.py` counterparts).
+See [bench/README.md](bench/README.md) for full commands and Docker-based
+reproducible runs.
 
 **inferust vs statsmodels (same synthetic data, Apple Silicon, release build):**
 
@@ -509,13 +168,9 @@ See [bench/README.md](bench/README.md) for Docker-based reproducible runs
 |------|----------------:|-------------------:|-------|
 | OLS 10k × 8 (Cholesky) | 0.769 ms | 2.492 ms | ~3.2× faster on this machine |
 | OLS 10k × 8 (SVD) | 2.474 ms | 2.492 ms | Comparable when both use SVD-class paths |
-| Smoke OLS 5k × 4 | 0.568 ms | — | CI smoke path |
-| Smoke Logistic 5k × 4 | 1.903 ms | — | CI smoke path |
-| Smoke Poisson 5k × 4 | 2.436 ms | — | CI smoke path |
 
-Numbers vary by machine and BLAS/LAPACK. Treat them as a local smoke check, not a
-universal claim. Each script prints a checksum so both sides can be confirmed to
-fit equivalent data.
+Numbers vary by machine and BLAS/LAPACK — treat them as a local smoke check, not
+a universal claim.
 
 ---
 
@@ -549,43 +204,10 @@ match result {
 
 ## Roadmap
 
-### Planned
-
-Ordered roughly by priority. The parity gaps are tracked in more detail under
-"Future work" in [docs/parity.md](docs/parity.md).
-
-- [ ] SARIMAX / VARMAX full statespace MLE (exog OLS / VAR+exog OLS already covered)
-- [ ] VECM cointegrating vectors β / α / Γ (eigenvalues and trace already covered)
-
-### Shipped
-
-- [x] ARIMA exact Kalman MLE (`.exact_mle()`; CSS still default)
-- [x] Panel within-df and clustered SE options
-- [x] Mixed exact REML llf / VC alignment; robust RLM H1 sandwich SEs
-- [x] Penalized GAM with GCV
-- [x] Fuller `gee` fixture outputs (z/p/rho); robust/mixed remain params(+bse) with documented SE/llf gaps
-- [x] Parity fixtures for `gam`, `gmm` (IV2SLS), `imputation`, and `treatment`
-- [x] Numerical parity for `Sarimax` (exog OLS), `Vecm` (Johansen), `Varmax` (VAR+exog OLS)
-- [x] Real `GlmFamily::InverseGaussian` estimator (Log / InverseSquared links)
-- [x] Panel time FE and two-way FE (iterative within)
-- [x] `glm_family` Binomial and Gamma front-end parity (params/bse/llf)
-- [x] Panel entity random effects (Swamy–Arora) and Hausman FE vs RE test
-- [x] PCA and one-way MANOVA parity against statsmodels (Rao F for Wilks' λ)
-- [x] Panel entity fixed-effects parity against linearmodels / within OLS
-- [x] Logistic regression (GLM with logit link)
-- [x] Gamma regression (GLM with InversePower/Log/Identity links)
-- [x] Ridge / Lasso / ElasticNet regularization
-- [x] Durbin-Watson and Breusch-Pagan diagnostic tests
-- [x] Tukey HSD post-hoc test (after ANOVA)
-- [x] Multiple-testing corrections (Bonferroni, Holm, Benjamini-Hochberg/Yekutieli)
-- [x] Time-series: ARIMA / ACF / PACF
-- [x] Weighted OLS
-- [x] Two-way ANOVA with Type I / Type II sums of squares
-- [x] Seasonal decomposition (classical and STL)
-- [x] Exponential smoothing and Holt-Winters
-- [x] Power analysis and sample-size solving
-- [x] Proportion tests and confidence intervals
-- [x] Forecast confidence intervals for ARIMA / SARIMA / VAR
+Remaining statsmodels-parity gaps (currently just VARMAX's joint statespace
+MLE surface when an MA order is combined with seasonal terms) are tracked in
+[docs/parity.md](docs/parity.md). Released features are in
+[CHANGELOG.md](CHANGELOG.md).
 
 Contributions welcome -  open an issue or PR!
 
