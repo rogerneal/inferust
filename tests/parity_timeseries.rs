@@ -389,11 +389,65 @@ fn parity_sarimax_exog_coefficients() {
     );
 }
 
-/// VECM Johansen eigenvalues and trace statistics.
+/// SARIMAX(1,0,0) + exog, joint Kalman MLE, pinned to statsmodels' `SARIMAX`.
 ///
-/// Fixture pins inferust's reduced-rank path (symmetrised EVP). statsmodels
-/// ``coint_johansen`` is stored for reference but can diverge by ~1e-2 because
-/// of deterministic-term / inversion details; tests use the inferust pin.
+/// statsmodels' `trend='c'` intercept is the AR-recursion constant
+/// `c = mu * (1 - sum(phi))`, not the unconditional mean `mu` inferust
+/// reports (matching `Arima`'s convention) - same model, different
+/// reporting convention for that one parameter. Converted here before
+/// comparing; every other parameter (exog coefficients, AR coefficient,
+/// sigma2, log-likelihood) is already on the same scale.
+#[test]
+fn parity_sarimax_exact_mle() {
+    let fx = load_fixture("sarimax_exact_mle");
+    let y = as_f64_vec(&fx["dataset"]["y"]);
+    let x = as_f64_matrix(&fx["dataset"]["x"]);
+    let order = &fx["dataset"]["order"];
+    let p = order[0].as_u64().unwrap() as usize;
+    let d = order[1].as_u64().unwrap() as usize;
+    let q = order[2].as_u64().unwrap() as usize;
+
+    let res = time_series::Sarimax::new(p, d, q, 0, 0, 0, 2)
+        .exact_mle()
+        .fit(&y, &x)
+        .expect("SARIMAX exact MLE fit failed");
+
+    let mu = res.exog_coefficients[0];
+    let exog_coefficients: Vec<f64> = res.exog_coefficients[1..].to_vec();
+
+    assert_parity(
+        "sarimax_exact_mle",
+        vec![
+            check_scalar("mu", mu, as_f64(&fx["mu"]), 1e-3),
+            check_vec(
+                "exog_coefficients",
+                &exog_coefficients,
+                &as_f64_vec(&fx["exog_coefficients"]),
+                1e-3,
+            ),
+            check_vec(
+                "ar_coefficients",
+                &res.sarima.ar_coefficients,
+                &as_f64_vec(&fx["ar_coefficients"]),
+                1e-3,
+            ),
+            check_scalar("sigma2", res.sarima.sigma2, as_f64(&fx["sigma2"]), 1e-3),
+            check_scalar(
+                "log_likelihood",
+                res.sarima.log_likelihood,
+                as_f64(&fx["log_likelihood"]),
+                1e-4,
+            ),
+        ],
+    );
+}
+
+/// VECM Johansen eigenvalues, trace statistics, cointegrating vectors (β),
+/// adjustment speeds (α), and short-run matrices (Γ), pinned directly to
+/// statsmodels' `VECM`/`coint_johansen` (`deterministic="nc"`, matching
+/// inferust's lack of deterministic-term support). β/α require the Phillips
+/// normalisation (leading r×r block of β is the identity) to be comparable
+/// at all, since the raw Johansen eigenvectors are scale/sign-ambiguous.
 #[test]
 fn parity_vecm_johansen() {
     let fx = load_fixture("vecm_small");
@@ -404,6 +458,19 @@ fn parity_vecm_johansen() {
     let res = time_series::Vecm::new(lags, rank)
         .fit(&series)
         .expect("VECM fit failed");
+
+    let beta_flat: Vec<f64> = res.beta.iter().flatten().copied().collect();
+    let expected_beta: Vec<f64> = as_f64_matrix(&fx["beta"]).into_iter().flatten().collect();
+    let alpha_flat: Vec<f64> = res.alpha.iter().flatten().copied().collect();
+    let expected_alpha: Vec<f64> = as_f64_matrix(&fx["alpha"]).into_iter().flatten().collect();
+    let gamma_flat: Vec<f64> = res.gamma.iter().flatten().flatten().copied().collect();
+    let expected_gamma: Vec<f64> = fx["gamma"]
+        .as_array()
+        .expect("gamma")
+        .iter()
+        .flat_map(as_f64_matrix)
+        .flatten()
+        .collect();
 
     assert_parity(
         "vecm_johansen",
@@ -418,8 +485,11 @@ fn parity_vecm_johansen() {
                 "trace_statistics",
                 &res.trace_statistics,
                 &as_f64_vec(&fx["trace_statistics"]),
-                1e-4,
+                1e-6,
             ),
+            check_vec("beta", &beta_flat, &expected_beta, 1e-6),
+            check_vec("alpha", &alpha_flat, &expected_alpha, 1e-6),
+            check_vec("gamma", &gamma_flat, &expected_gamma, 1e-6),
         ],
     );
 }

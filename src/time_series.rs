@@ -2744,7 +2744,10 @@ impl Sarimax {
     ///
     /// The default is two-step OLS + SARIMA. [`.exact_mle()`](Self::exact_mle)
     /// estimates `β` and the ARMA parameters jointly on the Kalman likelihood
-    /// of the (possibly seasonally expanded) residual process.
+    /// of the (possibly seasonally expanded) residual process. `exog_coefficients[0]`
+    /// is the unconditional mean `μ`, not statsmodels' `SARIMAX(trend='c')`
+    /// AR-recursion constant `c = μ(1 − Σφ)` — the same model, reported
+    /// differently; convert with `μ = c / (1 − Σφ)` to compare.
     pub fn fit(&self, y: &[f64], x: &[Vec<f64>]) -> Result<SarimaxResult> {
         let n = y.len();
         if x.len() != n {
@@ -3120,7 +3123,10 @@ mod sarima_tests {
 ///
 /// Identification follows Johansen's reduced-rank regression approach:
 /// eigenvalues of S₁₁⁻¹ S₁₀ S₀₀⁻¹ S₀₁ give the squared canonical correlations
-/// between ΔY and Yₜ₋₁ after conditioning on lagged ΔY.
+/// between ΔY and Yₜ₋₁ after conditioning on lagged ΔY. β and α are
+/// normalised so the leading r×r block of β is the identity (Phillips
+/// normalisation), matching statsmodels' `VECM` convention; α and Γ are then
+/// the conditional MLEs given β, i.e. OLS of ΔYₜ on `[β′Yₜ₋₁, ΔYₜ₋₁, …]`.
 ///
 /// # Example
 /// ```rust
@@ -3218,55 +3224,95 @@ impl Vecm {
         let s01 = cross_moment(&r0, &r1, n, k);
         let s10 = cross_moment(&r1, &r0, n, k);
 
-        // Solve generalised eigenvalue problem: λ S₁₁ v = S₁₀ S₀₀⁻¹ S₀₁ v
-        // Transform to standard symmetric EVP:
-        // M = S₁₁⁻¹/² S₁₀ S₀₀⁻¹ S₀₁ S₁₁⁻¹/²
+        // Solve generalised eigenvalue problem: λ S₁₁ v = S₁₀ S₀₀⁻¹ S₀₁ v by
+        // congruence to a genuine symmetric eigenproblem:
+        // M = S₁₁⁻¹ᐟ² S₁₀ S₀₀⁻¹ S₀₁ S₁₁⁻¹ᐟ², eigenvectors transformed back by
+        // S₁₁⁻¹ᐟ². Naively symmetrising S₁₁⁻¹S₁₀S₀₀⁻¹S₀₁ (which is not
+        // symmetric to begin with) gives the wrong eigenvectors and can even
+        // yield eigenvalues outside [0, 1).
         let s11_mat = DMatrix::from_fn(k, k, |r, c| s11[r][c]);
         let s00_mat = DMatrix::from_fn(k, k, |r, c| s00[r][c]);
         let s01_mat = DMatrix::from_fn(k, k, |r, c| s01[r][c]);
         let s10_mat = DMatrix::from_fn(k, k, |r, c| s10[r][c]);
 
-        let s11_inv = regularized_inverse(&s11_mat).map_err(|_| {
-            InferustError::InvalidInput(
-                "S11 is singular - possible perfect multicollinearity".into(),
-            )
-        })?;
         let s00_inv = regularized_inverse(&s00_mat)
             .map_err(|_| InferustError::InvalidInput("S00 is singular".into()))?;
 
-        // M = S₁₁⁻¹ S₁₀ S₀₀⁻¹ S₀₁  (not symmetric but eigenvalues are real)
-        let m = &s11_inv * &s10_mat * &s00_inv * &s01_mat;
+        let s11_eig = nalgebra::SymmetricEigen::new(s11_mat.clone());
+        if s11_eig.eigenvalues.iter().any(|&lam| lam <= 0.0) {
+            return Err(InferustError::InvalidInput(
+                "S11 is singular - possible perfect multicollinearity".into(),
+            ));
+        }
+        let s11_neg_half_diag =
+            DMatrix::from_diagonal(&s11_eig.eigenvalues.map(|lam| lam.powf(-0.5)));
+        let s11_neg_half =
+            &s11_eig.eigenvectors * s11_neg_half_diag * s11_eig.eigenvectors.transpose();
 
-        // Symmetrise: M_sym = (M + M')/2 for SymmetricEigen
-        let m_sym = (&m + m.transpose()) * 0.5;
+        let m_sym_raw = &s11_neg_half * &s10_mat * &s00_inv * &s01_mat * &s11_neg_half;
+        let m_sym = (&m_sym_raw + m_sym_raw.transpose()) * 0.5;
         let eig = nalgebra::SymmetricEigen::new(m_sym);
-        let mut eig_pairs: Vec<(f64, Vec<f64>)> = eig
-            .eigenvalues
-            .iter()
-            .copied()
-            .zip(
-                eig.eigenvectors
-                    .column_iter()
-                    .map(|c| c.iter().copied().collect::<Vec<_>>()),
-            )
-            .collect();
-        eig_pairs.sort_by(|(a, _), (b, _)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let mut idx: Vec<usize> = (0..k).collect();
+        idx.sort_by(|&a, &b| {
+            eig.eigenvalues[b]
+                .partial_cmp(&eig.eigenvalues[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
-        let eigenvalues: Vec<f64> = eig_pairs.iter().map(|(e, _)| e.abs()).collect();
+        let eigenvalues: Vec<f64> = idx.iter().map(|&i| eig.eigenvalues[i].max(0.0)).collect();
 
-        // Cointegrating vectors β = first r eigenvectors (columns)
+        // Cointegrating vectors in the original Y-scale: w = S₁₁⁻¹ᐟ² v.
+        let beta_raw_full = &s11_neg_half * &eig.eigenvectors;
         let r = self.rank;
-        let beta: Vec<Vec<f64>> = (0..r).map(|i| eig_pairs[i].1.clone()).collect();
+        let beta_raw = DMatrix::from_fn(k, r, |row, col| beta_raw_full[(row, idx[col])]);
 
-        // α = S₀₁ β (S₁₁⁻¹ β)... simplified: α = S₀₁ β
-        let beta_mat = DMatrix::from_fn(k, r, |row, col| beta[col][row]);
-        let alpha_mat = &s01_mat * &beta_mat;
-        let alpha: Vec<Vec<f64>> = (0..k)
-            .map(|i| (0..r).map(|j| alpha_mat[(i, j)]).collect())
+        // Phillips normalisation: scale so the leading r×r block is the
+        // identity, matching statsmodels' default `VECM` convention. This
+        // fixes both the scale and sign ambiguity of the raw eigenvectors.
+        let top = beta_raw.view((0, 0), (r, r)).into_owned();
+        let top_inv = regularized_inverse(&top)
+            .map_err(|_| InferustError::InvalidInput("leading β block is singular".into()))?;
+        let beta_mat = &beta_raw * &top_inv;
+        let beta: Vec<Vec<f64>> = (0..r)
+            .map(|col| (0..k).map(|row| beta_mat[(row, col)]).collect())
             .collect();
 
-        // Short-run Γ matrices from OLS on the partitioned regression
-        let gamma = estimate_gamma(&dy, series, p, n, k, t);
+        // Given β, α and the short-run Γ matrices are the conditional MLEs:
+        // OLS of ΔYₜ on [β′Yₜ₋₁, ΔYₜ₋₁, …, ΔYₜ₋ₚ] jointly, for each equation.
+        let ec_mat = DMatrix::from_fn(n, r, |row, col| {
+            let t_idx = row + p + 1;
+            (0..k)
+                .map(|v| series[v][t_idx - 1] * beta_mat[(v, col)])
+                .sum::<f64>()
+        });
+        let lag_cols = k * p;
+        let x_reg = DMatrix::from_fn(n, r + lag_cols, |row, col| {
+            if col < r {
+                ec_mat[(row, col)]
+            } else {
+                let lag_col = col - r;
+                let t_idx = row + p + 1;
+                let lag = lag_col / k + 1;
+                let var = lag_col % k;
+                dy[t_idx - 1 - lag][var]
+            }
+        });
+        let dy0_mat = DMatrix::from_fn(n, k, |row, col| dy[row + p][col]);
+
+        let xtx_inv = regularized_inverse(&(x_reg.transpose() * &x_reg))
+            .map_err(|_| InferustError::InvalidInput("regressors are collinear".into()))?;
+        let coef = &xtx_inv * x_reg.transpose() * &dy0_mat;
+
+        let alpha: Vec<Vec<f64>> = (0..k)
+            .map(|eq| (0..r).map(|j| coef[(j, eq)]).collect())
+            .collect();
+        let gamma: Vec<Vec<Vec<f64>>> = (0..p)
+            .map(|lag| {
+                (0..k)
+                    .map(|eq| (0..k).map(|var| coef[(r + lag * k + var, eq)]).collect())
+                    .collect()
+            })
+            .collect();
 
         // Trace test statistics: T Σ ln(1 - λᵢ) for i=r+1..k-1
         let trace_statistics: Vec<f64> = (0..k)
@@ -3416,43 +3462,6 @@ fn cross_moment(r0: &[Vec<f64>], r1: &[Vec<f64>], n: usize, k: usize) -> Vec<Vec
         }
     }
     s
-}
-
-fn estimate_gamma(
-    dy: &[Vec<f64>],
-    _series: &[Vec<f64>],
-    p: usize,
-    n: usize,
-    k: usize,
-    _t: usize,
-) -> Vec<Vec<Vec<f64>>> {
-    if p == 0 {
-        return Vec::new();
-    }
-    // Simple OLS of ΔYₜ on ΔYₜ₋₁..ΔYₜ₋ₚ for each equation
-    let x_cols = k * p;
-    let x_mat = DMatrix::from_fn(n, x_cols, |row, col| {
-        let t_idx = row + p + 1;
-        let lag = col / k + 1;
-        let var = col % k;
-        dy[t_idx - 1 - lag][var]
-    });
-    let xtx = x_mat.transpose() * &x_mat;
-    let xtx_inv = match regularized_inverse(&xtx) {
-        Ok(inv) => inv,
-        Err(_) => return vec![vec![vec![0.0; k]; k]; p],
-    };
-    let mut gammas = vec![vec![vec![0.0f64; k]; k]; p];
-    for eq in 0..k {
-        let y_eq = DVector::from_fn(n, |row, _| dy[row + p][eq]);
-        let coef = &xtx_inv * (x_mat.transpose() * &y_eq);
-        for lag in 0..p {
-            for var in 0..k {
-                gammas[lag][eq][var] = coef[lag * k + var];
-            }
-        }
-    }
-    gammas
 }
 
 // ── VARMAX ────────────────────────────────────────────────────────────────────
@@ -4015,6 +4024,23 @@ mod vecm_varmax_tests {
         let res = Vecm::new(0, 1).fit(&[y1, y2]).unwrap();
         for &ts in &res.trace_statistics {
             assert!(ts >= 0.0, "trace stat = {ts:.4}");
+        }
+    }
+
+    #[test]
+    fn vecm_beta_is_phillips_normalized_and_eigenvalues_bounded() {
+        let y1: Vec<f64> = (0..50).map(|i| i as f64 + (i as f64 * 0.1).sin()).collect();
+        let y2: Vec<f64> = (0..50)
+            .map(|i| i as f64 * 1.5 + 1.0 + (i as f64 * 0.1).cos())
+            .collect();
+        let res = Vecm::new(1, 1).fit(&[y1, y2]).unwrap();
+        // Leading r×r block of β is the identity (Phillips normalisation).
+        assert!((res.beta[0][0] - 1.0).abs() < 1e-9);
+        for &lam in &res.eigenvalues {
+            assert!(
+                (0.0..=1.0 + 1e-9).contains(&lam),
+                "eigenvalue {lam} out of [0, 1]"
+            );
         }
     }
 

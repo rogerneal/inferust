@@ -723,7 +723,7 @@ def run_granger(seed: int) -> dict[str, Any]:
     y, x = dataset_granger(150, seed)
     # statsmodels expects shape (n, 2): first column = caused, second = cause.
     data = np.column_stack([y, x])
-    result = grangercausalitytests(data, maxlag=[2], verbose=False)
+    result = grangercausalitytests(data, maxlag=[2])
     f_stat, p_val, _, _ = result[2][0]["ssr_ftest"]
     return {
         "kind": "granger_causality",
@@ -1395,6 +1395,32 @@ def run_gee_poisson(n: int, k: int, seed: int) -> dict[str, Any]:
         "pvalues": _to_list(res.pvalues),
         "rho": rho,
         "llf": float(res.llf) if res.llf is not None else float("nan"),
+    }
+
+
+def run_gee_poisson_small(n: int, k: int, seed: int) -> dict[str, Any]:
+    """Smaller GEE Poisson/exchangeable fixture, 10-obs groups (not 10 groups)."""
+    from statsmodels.genmod.cov_struct import Exchangeable
+    from statsmodels.genmod.families import Poisson
+    from statsmodels.genmod.generalized_estimating_equations import GEE
+
+    x, y = dataset_poisson(n, k, seed)
+    xc = sm.add_constant(x, has_constant="add")
+    groups = np.array([i // 10 for i in range(n)], dtype=int)
+    res = GEE(y, xc, groups=groups, family=Poisson(), cov_struct=Exchangeable()).fit()
+    return {
+        "kind": "gee_small",
+        "dataset": {
+            "n": n,
+            "k": k,
+            "seed": seed,
+            "groups": groups.tolist(),
+            **_xy_payload(x, y),
+        },
+        "params": _to_list(res.params),
+        "bse": _to_list(res.bse),
+        "zvalues": _to_list(res.tvalues),
+        "pvalues": _to_list(res.pvalues),
     }
 
 
@@ -2613,88 +2639,83 @@ def run_sarimax(n: int = 60, seed: int = 103) -> dict[str, Any]:
     }
 
 
-def _johansen_inferust(series: list[np.ndarray], lags: int = 0) -> dict[str, Any]:
-    """Johansen eigenvalues / trace stats matching ``Vecm`` (lags=0 path)."""
-    k = len(series)
-    t = len(series[0])
-    p = lags
-    n = t - p - 1
-    dy = np.array(
-        [[series[v][i + 1] - series[v][i] for v in range(k)] for i in range(t - 1)],
-        dtype=np.float64,
-    )
-    # lags == 0: raw ΔY_t and Y_{t-1}.
-    r0 = dy[p:, :]
-    r1 = np.column_stack([s[p : t - 1] for s in series])
+def run_sarimax_exact_mle(n: int = 150, seed: int = 107) -> dict[str, Any]:
+    """SARIMAX(1,0,0) + exog, joint Kalman MLE, pinned to statsmodels' `SARIMAX`.
 
-    def moment(r: np.ndarray) -> np.ndarray:
-        return (r.T @ r) / n
+    statsmodels' `trend='c'` intercept is the *AR-recursion constant*
+    `c = mu * (1 - sum(phi))`, not the unconditional mean `mu`; inferust's
+    `Sarimax::exact_mle` reports `mu` directly (consistent with `Arima`'s
+    convention elsewhere in this crate). The Rust test converts between the
+    two before comparing, since they're the same model, just reported
+    differently.
+    """
+    from statsmodels.tsa.statespace.sarimax import SARIMAX
 
-    s00 = moment(r0)
-    s11 = moment(r1)
-    s01 = (r0.T @ r1) / n
-    s10 = (r1.T @ r0) / n
+    rng = _lcg(seed)
+    exog = np.array([[rng.standard_normal(), rng.standard_normal()] for _ in range(n)])
+    beta = np.array([1.5, -0.8])
+    phi = 0.6
+    const = 2.0
+    y = np.zeros(n)
+    eps = np.array([0.5 * rng.standard_normal() for _ in range(n)])
+    for t in range(n):
+        ar_term = phi * (y[t - 1] - const - exog[t - 1] @ beta) if t > 0 else 0.0
+        y[t] = const + exog[t] @ beta + ar_term + eps[t]
 
-    def regularized_inv(m: np.ndarray) -> np.ndarray:
-        try:
-            return np.linalg.inv(m)
-        except np.linalg.LinAlgError:
-            scale = max(abs(np.trace(m)), 1.0) * 1e-10
-            return np.linalg.inv(m + np.eye(m.shape[0]) * scale)
+    res = SARIMAX(y, exog=exog, order=(1, 0, 0), trend="c").fit(disp=False)
+    mu = float(res.params[0] / (1.0 - res.params[3]))
 
-    m = regularized_inv(s11) @ s10 @ regularized_inv(s00) @ s01
-    m_sym = 0.5 * (m + m.T)
-    eigvals, _ = np.linalg.eigh(m_sym)
-    eigvals = np.abs(np.sort(eigvals)[::-1])
-    trace = [
-        float(
-            -(n)
-            * np.sum(np.log(1.0 - np.clip(eigvals[r0:], 0.0, 0.9999)))
-        )
-        for r0 in range(k)
-    ]
     return {
-        "eigenvalues": _to_list(eigvals),
-        "trace_statistics": trace,
-        "n": int(n),
-        "k": int(k),
+        "kind": "sarimax_exact_mle",
+        "dataset": {
+            "n": n,
+            "seed": seed,
+            "order": [1, 0, 0],
+            "y": _to_list(y),
+            "x": _matrix(exog),
+        },
+        "mu": mu,
+        "exog_coefficients": _to_list(res.params[1:3]),
+        "ar_coefficients": _to_list(res.params[3:4]),
+        "sigma2": float(res.params[4]),
+        "log_likelihood": float(res.llf),
     }
 
 
-def run_vecm(n: int = 80, seed: int = 104) -> dict[str, Any]:
-    """VECM Johansen eigenvalues pinned to inferust's reduced-rank path."""
+def run_vecm(n: int = 80, seed: int = 104, lags: int = 1) -> dict[str, Any]:
+    """VECM Johansen eigenvalues, β/α/Γ pinned to statsmodels' `VECM`.
+
+    `deterministic="nc"` (no constant/trend) and `det_order=-1`, matching
+    inferust's `Vecm`, which has no deterministic-term support yet.
+    """
+    from statsmodels.tsa.vector_ar.vecm import VECM, coint_johansen
+
     rng = _lcg(seed)
     w = np.cumsum([rng.standard_normal() for _ in range(n)])
     y1 = w + np.array([0.3 * rng.standard_normal() for _ in range(n)])
     y2 = 1.5 * w + np.array([0.3 * rng.standard_normal() for _ in range(n)])
-    joh = _johansen_inferust([y1, y2], lags=0)
+    data = np.column_stack([y1, y2])
 
-    # Optional statsmodels reference (may diverge; documented in parity.md).
-    sm_ref = None
-    try:
-        from statsmodels.tsa.vector_ar.vecm import coint_johansen
-
-        sm_res = coint_johansen(np.column_stack([y1, y2]), det_order=-1, k_ar_diff=0)
-        sm_ref = {
-            "eigenvalues": _to_list(sm_res.eig),
-            "trace_statistics": _to_list(sm_res.lr1),
-        }
-    except Exception:  # pragma: no cover - optional
-        sm_ref = None
+    joh = coint_johansen(data, det_order=-1, k_ar_diff=lags)
+    fit = VECM(data, k_ar_diff=lags, coint_rank=1, deterministic="nc").fit()
 
     return {
         "kind": "vecm",
         "dataset": {
             "n": n,
             "seed": seed,
-            "lags": 0,
+            "lags": lags,
             "rank": 1,
             "series": [_to_list(y1), _to_list(y2)],
         },
-        "eigenvalues": joh["eigenvalues"],
-        "trace_statistics": joh["trace_statistics"],
-        "effective_n": joh["n"],
-        "statsmodels_coint_johansen": sm_ref,
+        "eigenvalues": _to_list(joh.eig),
+        "trace_statistics": _to_list(joh.lr1),
+        "beta": fit.beta.T.tolist(),
+        "alpha": fit.alpha.tolist(),
+        "gamma": [
+            fit.gamma[:, lag * fit.neqs : (lag + 1) * fit.neqs].tolist()
+            for lag in range(lags)
+        ],
     }
 
 
@@ -2864,6 +2885,7 @@ def main() -> None:
     emit(out, "ordered_logit_small", run_ordered_logit(n=200, k=2, seed=47))
     emit(out, "zip_small", run_zip(n=200, k=2, seed=48))
     emit(out, "gee_poisson", run_gee_poisson(n=200, k=2, seed=49))
+    emit(out, "gee_small", run_gee_poisson_small(n=120, k=2, seed=49))
 
     # Power analysis, proportions, two-way ANOVA (0.2.0)
     emit(out, "power", run_power())
@@ -2903,6 +2925,7 @@ def main() -> None:
     emit(out, "imputation_mice_small", run_imputation_mice())
     emit(out, "treatment_ipw_small", run_treatment_ipw(n=80, seed=102))
     emit(out, "sarimax_small", run_sarimax(n=60, seed=103))
+    emit(out, "sarimax_exact_mle", run_sarimax_exact_mle(n=150, seed=107))
     emit(out, "vecm_small", run_vecm(n=80, seed=104))
     emit(out, "varmax_small", run_varmax(n=50, seed=105))
 

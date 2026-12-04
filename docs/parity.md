@@ -80,7 +80,8 @@ suite.
 | MICE mean-impute / chained OLS | `1e-12` / `1e-8` | Deterministic mean fill; OLS iterate drift is tiny on the 8×3 fixture. |
 | IPW propensity params, ATE/ATT | `1e-5` | Logistic IRLS + clamped IPW formulas matching `treatment.rs`. |
 | SARIMAX exogenous OLS coefficients | `1e-8` | Only the `[1, X]` projection is pinned (not SARIMA MLE). |
-| VECM Johansen eigenvalues / trace | `1e-6` / `1e-4` | Pins inferust's symmetrised EVP; statsmodels `coint_johansen` may differ ~`1e-2`. |
+| SARIMAX exact MLE (exog, AR, σ², llf) | `1e-3` / `1e-4` llf | `.exact_mle()` jointly estimated via L-BFGS vs statsmodels' own optimiser; loosened from closed-form tolerance since both are numerical optima, not identical formulas. The intercept is converted between conventions - see Known gaps. |
+| VECM Johansen eigenvalues / trace / β / α / Γ | `1e-6` | Same reduced-rank EVP (congruence to a symmetric eigenproblem via `S11⁻¹ᐟ²`), with β under statsmodels' Phillips normalisation (leading r×r block = identity). |
 | VARMAX per-equation OLS coefficients | `1e-8` | VAR+exog OLS layout, not statespace VARMAX. |
 
 ## Audit matrix
@@ -169,7 +170,8 @@ modules that have at least one parity fixture today; modules listed under
 | `imputation` | `imputation_mice_small` | `MiceImputer` | column_means, mean_impute data, fit_transform (iters=3) | passing |
 | `treatment` | `treatment_ipw_small` | `PropensityScore::ipw` | propensity params/scores, ATE, ATT | passing |
 | `time_series` | `sarimax_small` | `Sarimax` | exog_coefficients (OLS projection only) | passing |
-| `time_series` | `vecm_small` | `Vecm` (Johansen) | eigenvalues, trace_statistics | passing |
+| `time_series` | `sarimax_exact_mle` | `Sarimax::exact_mle` | mu, exog_coefficients, ar_coefficients, sigma2, log_likelihood | passing |
+| `time_series` | `vecm_small` | `Vecm` (Johansen) | eigenvalues, trace_statistics, beta, alpha, gamma | passing |
 | `time_series` | `varmax_small` | `Varmax` | per-equation OLS coefficients | passing |
 
 ## Known gaps
@@ -248,14 +250,17 @@ These differences are documented intentionally rather than treated as bugs:
   `proportion::refine_beta_quantile` are retained anyway, and now converge on
   the first Newton step. They pin the invariant `cdf(q) == p` to the accurate
   primitives, so precision no longer depends on the inverse-CDF implementation.
-- **VECM vs statsmodels `coint_johansen`** -  inferust's Johansen path
-  symmetrises the EVP and uses a regularised inverse; `coint_johansen` can
-  differ by ~`1e-2` on eigenvalues / more on trace statistics for the same
-  series. The `vecm_small` fixture pins inferust's algorithm (Python
-  transcription) and stores the statsmodels values only as a side reference.
-- **SARIMAX / VARMAX** -  the default two-step OLS+SARIMA path remains the
-  parity fixture. `Sarimax::exact_mle()` is a joint Kalman likelihood (not
-  yet pinned to statsmodels `SARIMAX.fit`). VARMAX stays per-equation OLS.
+- **SARIMAX trend intercept convention** -  with exog present, statsmodels'
+  `trend='c'` parameter is the AR-recursion constant `c = mu * (1 - Σφ)`,
+  not the unconditional mean `mu`. `Sarimax::exact_mle()` reports `mu`
+  directly (matching `Arima`'s convention elsewhere in this crate), so the
+  `sarimax_exact_mle` fixture converts `c → mu` before comparing. Verified
+  by feeding inferust's own converged parameters back into statsmodels'
+  `loglike()`: the two converge to the same optimum (matching exog
+  coefficients, AR coefficient, σ², and log-likelihood to the fixture's
+  tolerance) once the intercept is on the same scale - this is a reporting
+  convention difference, not a numerical disagreement. VARMAX stays
+  per-equation OLS (no fixture yet comparing it to a joint statespace MLE).
 
 
 ## Future work (backlog)
@@ -263,10 +268,8 @@ These differences are documented intentionally rather than treated as bugs:
 Gaps in the audit: modules with no fixture at all, plus estimators whose fixture
 pins only part of the result surface.
 
-- **SARIMAX / VARMAX full MLE surface** -  `Sarimax::exact_mle()` exists but
-  is not yet fixture-pinned; VARMAX stays per-equation OLS.
-- **VECM β / α / Γ** -  eigenvalues and trace stats are pinned; cointegrating
-  vectors and short-run matrices are sign/scale-ambiguous and not yet compared.
+- **VARMAX full MLE surface** -  VARMAX stays per-equation OLS; no fixture
+  compares it against a joint statespace VARMAX MLE.
 
 ## Process for adding a new estimator to the audit
 

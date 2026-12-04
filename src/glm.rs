@@ -2331,7 +2331,12 @@ mod tests {
             assert_close(summary.confidence_interval.0, expected_ame_ci[i].0, 1e-7);
             assert_close(summary.confidence_interval.1, expected_ame_ci[i].1, 1e-7);
         }
-        for (actual, expected) in result.predict_linear(&x).unwrap().iter().zip(expected_linear) {
+        for (actual, expected) in result
+            .predict_linear(&x)
+            .unwrap()
+            .iter()
+            .zip(expected_linear)
+        {
             assert_close(*actual, expected, 1e-8);
         }
         let residuals = result.residuals();
@@ -2370,7 +2375,12 @@ mod tests {
 
     #[test]
     fn poisson_predict_rejects_wrong_width() {
-        let x = vec![vec![0.2, 1.0], vec![1.1, 0.9], vec![1.8, 1.5], vec![2.4, 1.9]];
+        let x = vec![
+            vec![0.2, 1.0],
+            vec![1.1, 0.9],
+            vec![1.8, 1.5],
+            vec![2.4, 1.9],
+        ];
         let y = vec![1.0, 2.0, 3.0, 4.0];
         let result = super::Poisson::new().fit(&x, &y).unwrap();
         assert!(result.predict(&[vec![1.0]]).is_err());
@@ -2522,7 +2532,12 @@ mod tests {
                 assert_close(*actual, expected, 1e-8);
             }
         }
-        for (actual, expected) in result.predict_linear(&x).unwrap().iter().zip(expected_linear) {
+        for (actual, expected) in result
+            .predict_linear(&x)
+            .unwrap()
+            .iter()
+            .zip(expected_linear)
+        {
             assert_close(*actual, expected, 1e-8);
         }
         let residuals = result.residuals();
@@ -2768,7 +2783,12 @@ mod tests {
             assert_close(*actual_low, expected_low, 1e-6);
             assert_close(*actual_high, expected_high, 1e-6);
         }
-        for (actual, expected) in result.predict_linear(&x).unwrap().iter().zip(expected_linear) {
+        for (actual, expected) in result
+            .predict_linear(&x)
+            .unwrap()
+            .iter()
+            .zip(expected_linear)
+        {
             assert_close(*actual, expected, 1e-6);
         }
         for (actual, expected) in result.predict(&x).unwrap().iter().zip(expected_fitted) {
@@ -2916,7 +2936,12 @@ mod tests {
 
     #[test]
     fn inverse_gaussian_predict_rejects_wrong_width() {
-        let x = vec![vec![1.0, 0.1], vec![2.0, 0.4], vec![3.0, 0.9], vec![4.0, 1.6]];
+        let x = vec![
+            vec![1.0, 0.1],
+            vec![2.0, 0.4],
+            vec![3.0, 0.9],
+            vec![4.0, 1.6],
+        ];
         let y = vec![3.0, 5.0, 8.0, 12.0];
         let result = InverseGaussian::new()
             .with_link(InverseGaussianLink::Log)

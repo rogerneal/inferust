@@ -251,11 +251,11 @@
  },
  "df_error": 112.0,
  "df_hypothesis": 4.0,
- "f_statistic": 8.079320533800535,
+ "f_statistic": 8.079320533800546,
  "groups": 3,
  "kind": "manova",
- "p_value": 9.247136728414826e-06,
+ "p_value": 9.247136728414684e-06,
  "responses": 2,
  "seed": 81,
- "wilks_lambda": 0.6022812769957545
+ "wilks_lambda": 0.6022812769957542
 }
