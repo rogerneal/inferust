@@ -4,6 +4,7 @@ use statrs::distribution::{ChiSquared, ContinuousCDF, Normal};
 use crate::covariance::{sandwich_from_scores, CovType};
 use crate::error::{InferustError, Result};
 use crate::irls::irls_weighted_solve;
+use crate::post_estimation::validate_prediction_rows;
 
 /// GLM residual vectors using common statsmodels-compatible definitions.
 #[derive(Debug, Clone)]
@@ -80,25 +81,11 @@ pub struct LogisticResult {
 
 impl LogisticResult {
     /// Predict probabilities for raw X rows, without the intercept column.
-    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
-            .map(|row| {
-                let mut eta = if self.feature_names[0] == "const" {
-                    self.coefficients[0]
-                } else {
-                    0.0
-                };
-                let offset = if self.feature_names[0] == "const" {
-                    1
-                } else {
-                    0
-                };
-                for (j, &value) in row.iter().enumerate() {
-                    eta += self.coefficients[offset + j] * value;
-                }
-                sigmoid(eta)
-            })
-            .collect()
+    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
+            .map(|row| sigmoid(linear_predict(row, &self.coefficients, &self.feature_names)))
+            .collect())
     }
 
     /// Wald confidence intervals for coefficients at the requested alpha level.
@@ -219,10 +206,11 @@ impl LogisticResult {
     }
 
     /// Linear predictor values for raw X rows, without the intercept column.
-    pub fn predict_linear(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
+    pub fn predict_linear(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
             .map(|row| linear_predict(row, &self.coefficients, &self.feature_names))
-            .collect()
+            .collect())
     }
 
     /// Response, Pearson, and deviance residuals for the training data.
@@ -598,25 +586,11 @@ pub struct PoissonResult {
 
 impl PoissonResult {
     /// Predict expected counts for raw X rows, without the intercept column.
-    pub fn predict(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
-            .map(|row| {
-                let mut eta = if self.feature_names[0] == "const" {
-                    self.coefficients[0]
-                } else {
-                    0.0
-                };
-                let offset = if self.feature_names[0] == "const" {
-                    1
-                } else {
-                    0
-                };
-                for (j, &value) in row.iter().enumerate() {
-                    eta += self.coefficients[offset + j] * value;
-                }
-                eta.exp()
-            })
-            .collect()
+    pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
+            .map(|row| linear_predict(row, &self.coefficients, &self.feature_names).exp())
+            .collect())
     }
 
     /// Wald confidence intervals for coefficients at the requested alpha level.
@@ -654,10 +628,11 @@ impl PoissonResult {
     }
 
     /// Linear predictor values for raw X rows, without the intercept column.
-    pub fn predict_linear(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
+    pub fn predict_linear(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
             .map(|row| linear_predict(row, &self.coefficients, &self.feature_names))
-            .collect()
+            .collect())
     }
 
     /// Response, Pearson, and deviance residuals for the training data.
@@ -715,6 +690,7 @@ impl PoissonResult {
         x: &[Vec<f64>],
         alpha: f64,
     ) -> Result<Vec<PredictionInterval>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
         let design = build_prediction_design(x, &self.feature_names);
         prediction_intervals(&design, &self.coefficients, &self.covariance_matrix, alpha)
     }
@@ -1076,13 +1052,14 @@ pub struct GammaResult {
 
 impl GammaResult {
     /// Predict the mean response for raw X rows, without the intercept column.
-    pub fn predict(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
+    pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
             .map(|row| {
                 let eta = linear_predict(row, &self.coefficients, &self.feature_names);
                 self.link.linkinv(eta)
             })
-            .collect()
+            .collect())
     }
 
     /// Wald confidence intervals for coefficients at the requested alpha level.
@@ -1115,10 +1092,11 @@ impl GammaResult {
     }
 
     /// Linear predictor values for raw X rows, without the intercept column.
-    pub fn predict_linear(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
+    pub fn predict_linear(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
             .map(|row| linear_predict(row, &self.coefficients, &self.feature_names))
-            .collect()
+            .collect())
     }
 
     /// Response, Pearson, and deviance residuals for the training data.
@@ -1177,6 +1155,7 @@ impl GammaResult {
         x: &[Vec<f64>],
         alpha: f64,
     ) -> Result<Vec<PredictionInterval>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
         let design = build_prediction_design(x, &self.feature_names);
         gamma_prediction_intervals(
             &design,
@@ -1575,13 +1554,14 @@ impl InverseGaussianResult {
     }
 
     /// Predict the mean response for raw X rows, without the intercept column.
-    pub fn predict(&self, x: &[Vec<f64>]) -> Vec<f64> {
-        x.iter()
+    pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        Ok(x.iter()
             .map(|row| {
                 let eta = linear_predict(row, &self.coefficients, &self.feature_names);
                 self.link.linkinv(eta)
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -2225,6 +2205,14 @@ mod tests {
     }
 
     #[test]
+    fn logistic_predict_rejects_wrong_width() {
+        let (x, y) = fixture();
+        let result = Logistic::new().fit(&x, &y).unwrap();
+        assert!(result.predict_proba(&[vec![1.0]]).is_err());
+        assert!(result.predict_linear(&[vec![1.0, 2.0, 3.0]]).is_err());
+    }
+
+    #[test]
     fn logistic_matches_statsmodels_reference_values() {
         let (x, y) = fixture();
         let result = Logistic::new().fit(&x, &y).unwrap();
@@ -2343,14 +2331,14 @@ mod tests {
             assert_close(summary.confidence_interval.0, expected_ame_ci[i].0, 1e-7);
             assert_close(summary.confidence_interval.1, expected_ame_ci[i].1, 1e-7);
         }
-        for (actual, expected) in result.predict_linear(&x).iter().zip(expected_linear) {
+        for (actual, expected) in result.predict_linear(&x).unwrap().iter().zip(expected_linear) {
             assert_close(*actual, expected, 1e-8);
         }
         let residuals = result.residuals();
         for (actual, expected) in residuals.response.iter().zip(expected_response_residuals) {
             assert_close(*actual, expected, 1e-8);
         }
-        for (actual, expected) in result.predict_proba(&x).iter().zip(expected_pred) {
+        for (actual, expected) in result.predict_proba(&x).unwrap().iter().zip(expected_pred) {
             assert_close(*actual, expected, 1e-8);
         }
         for (actual, expected) in result.fitted_probabilities.iter().zip(expected_pred) {
@@ -2378,6 +2366,16 @@ mod tests {
         assert_close(result.null_deviance(), 16.300638386044795, 1e-8);
         assert_close(result.aic, 15.125374463960599, 1e-8);
         assert_close(result.bic, 16.580094413324602, 1e-8);
+    }
+
+    #[test]
+    fn poisson_predict_rejects_wrong_width() {
+        let x = vec![vec![0.2, 1.0], vec![1.1, 0.9], vec![1.8, 1.5], vec![2.4, 1.9]];
+        let y = vec![1.0, 2.0, 3.0, 4.0];
+        let result = super::Poisson::new().fit(&x, &y).unwrap();
+        assert!(result.predict(&[vec![1.0]]).is_err());
+        assert!(result.predict_linear(&[vec![1.0, 2.0, 3.0]]).is_err());
+        assert!(result.predict_mean_intervals(&[vec![1.0]], 0.05).is_err());
     }
 
     #[test]
@@ -2524,7 +2522,7 @@ mod tests {
                 assert_close(*actual, expected, 1e-8);
             }
         }
-        for (actual, expected) in result.predict_linear(&x).iter().zip(expected_linear) {
+        for (actual, expected) in result.predict_linear(&x).unwrap().iter().zip(expected_linear) {
             assert_close(*actual, expected, 1e-8);
         }
         let residuals = result.residuals();
@@ -2537,7 +2535,7 @@ mod tests {
         for (actual, expected) in residuals.deviance.iter().zip(expected_deviance_residuals) {
             assert_close(*actual, expected, 1e-8);
         }
-        for (actual, expected) in result.predict(&x).iter().zip(expected_pred) {
+        for (actual, expected) in result.predict(&x).unwrap().iter().zip(expected_pred) {
             assert_close(*actual, expected, 1e-8);
         }
         for (actual, expected) in result.fitted_values.iter().zip(expected_pred) {
@@ -2586,6 +2584,15 @@ mod tests {
                 2.1, 3.4, 3.9, 4.5, 6.0, 8.1, 6.5, 10.2, 8.8, 12.5, 10.1, 14.8, 12.0, 16.5, 14.1,
             ],
         )
+    }
+
+    #[test]
+    fn gamma_predict_rejects_wrong_width() {
+        let (x, y) = gamma_fixture();
+        let result = Gamma::new().fit(&x, &y).unwrap();
+        assert!(result.predict(&[vec![1.0]]).is_err());
+        assert!(result.predict_linear(&[vec![1.0, 2.0, 3.0]]).is_err());
+        assert!(result.predict_mean_intervals(&[vec![1.0]], 0.05).is_err());
     }
 
     #[test]
@@ -2761,10 +2768,10 @@ mod tests {
             assert_close(*actual_low, expected_low, 1e-6);
             assert_close(*actual_high, expected_high, 1e-6);
         }
-        for (actual, expected) in result.predict_linear(&x).iter().zip(expected_linear) {
+        for (actual, expected) in result.predict_linear(&x).unwrap().iter().zip(expected_linear) {
             assert_close(*actual, expected, 1e-6);
         }
-        for (actual, expected) in result.predict(&x).iter().zip(expected_fitted) {
+        for (actual, expected) in result.predict(&x).unwrap().iter().zip(expected_fitted) {
             assert_close(*actual, expected, 1e-6);
         }
         for (actual, expected) in result.fitted_values.iter().zip(expected_fitted) {
@@ -2905,6 +2912,18 @@ mod tests {
         assert!(result.fitted_values.iter().all(|&mu| mu > 0.0));
         assert!(result.dispersion > 0.0);
         assert!(result.iterations() > 0);
+    }
+
+    #[test]
+    fn inverse_gaussian_predict_rejects_wrong_width() {
+        let x = vec![vec![1.0, 0.1], vec![2.0, 0.4], vec![3.0, 0.9], vec![4.0, 1.6]];
+        let y = vec![3.0, 5.0, 8.0, 12.0];
+        let result = InverseGaussian::new()
+            .with_link(InverseGaussianLink::Log)
+            .fit(&x, &y)
+            .unwrap();
+        assert!(result.predict(&[vec![1.0]]).is_err());
+        assert!(result.predict(&[vec![1.0, 2.0, 3.0]]).is_err());
     }
 
     #[test]

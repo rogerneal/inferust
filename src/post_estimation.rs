@@ -150,7 +150,11 @@ fn linear_predictor(row: &[f64], coefficients: &[f64], names: &[String]) -> f64 
     eta
 }
 
-fn validate_prediction_rows(x: &[Vec<f64>], coefficients: &[f64], names: &[String]) -> Result<()> {
+pub(crate) fn validate_prediction_rows(
+    x: &[Vec<f64>],
+    coefficients: &[f64],
+    names: &[String],
+) -> Result<()> {
     let offset = usize::from(names.first().is_some_and(|name| name == "const"));
     let expected = coefficients.len().saturating_sub(offset);
     for (i, row) in x.iter().enumerate() {
@@ -299,7 +303,7 @@ impl ModelResult for LogisticResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(self.predict_proba(x)))
+        Ok(Prediction::from_mean(self.predict_proba(x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
         wald_from_cov(
@@ -327,7 +331,7 @@ impl ModelResult for PoissonResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(PoissonResult::predict(self, x)))
+        Ok(Prediction::from_mean(PoissonResult::predict(self, x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
         wald_from_cov(
@@ -355,7 +359,7 @@ impl ModelResult for GammaResult {
         self.n
     }
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
-        Ok(Prediction::from_mean(GammaResult::predict(self, x)))
+        Ok(Prediction::from_mean(GammaResult::predict(self, x)?))
     }
     fn predict_interval(&self, x: &[Vec<f64>], alpha: f64) -> Result<Prediction> {
         let ivs = self.predict_mean_intervals(x, alpha)?;
@@ -384,7 +388,7 @@ impl ModelResult for InverseGaussianResult {
     fn predict(&self, x: &[Vec<f64>]) -> Result<Prediction> {
         Ok(Prediction::from_mean(InverseGaussianResult::predict(
             self, x,
-        )))
+        )?))
     }
 }
 

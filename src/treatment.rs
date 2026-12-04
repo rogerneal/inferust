@@ -62,7 +62,7 @@ impl PropensityScore {
         }
         let propensity_model = self.fit(x, treatment)?;
         let propensity_scores = propensity_model
-            .predict_proba(x)
+            .predict_proba(x)?
             .into_iter()
             .map(|p| p.clamp(1e-3, 1.0 - 1e-3))
             .collect::<Vec<_>>();
