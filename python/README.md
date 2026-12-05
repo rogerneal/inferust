@@ -5,8 +5,9 @@ statsmodels-style statistics library written in Rust.
 
 This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
 Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
-OrderedLogit, and ZeroInflatedPoisson. More models (time series, survival,
-panel/mixed) will be added over time following the same pattern.
+OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, and Gee.
+More models (time series, panel fixed-effects) will be added over time
+following the same pattern.
 
 ```python
 import inferust
@@ -47,6 +48,16 @@ result = inferust.OrderedLogit().fit(x, ordered_labels)
 
 # Counts with excess zeros (separate count + inflation design matrices)
 result = inferust.ZeroInflatedPoisson().fit(x, count_y, inflation_x)
+
+# Survival analysis
+km = inferust.KaplanMeier().fit(times, event_indicators)
+cox = inferust.CoxPh().fit(times, event_indicators, x)
+
+# Random-intercept mixed linear model
+result = inferust.MixedLinear().fit_random_intercept(x, y, groups)
+
+# Population-averaged GEE (binomial or poisson family)
+result = inferust.Gee(family="poisson").fit(x, y, clusters)
 ```
 
 ## Building from source

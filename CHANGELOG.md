@@ -2,6 +2,19 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.3.0] - 2026-12-05
+
+### Added
+
+- **Survival, mixed, and GEE bindings** - the `pyo3`/`maturin`-based
+  `python/` package now also exposes `KaplanMeier`, `CoxPh`, `MixedLinear`
+  (random-intercept LMM via `fit_random_intercept`), and `Gee`
+  (population-averaged GEE with `family="binomial"|"poisson"` and
+  `working_correlation="independence"|"exchangeable"|"ar1"`) - 15 models
+  total, up from 11. All built and verified end to end. Still Rust-only on
+  the Python surface: time series (ARIMA/VAR/VARMAX) and panel
+  fixed-effects.
+
 ## Python package [0.2.0] - 2026-12-05
 
 ### Added

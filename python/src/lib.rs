@@ -10,11 +10,16 @@ use ::inferust::discrete::{
     OrderedLogit as RsOrderedLogit, Probit as RsProbit,
     ZeroInflatedPoisson as RsZeroInflatedPoisson,
 };
+use ::inferust::gee::{
+    Gee as RsGee, GeeFamily as RsGeeFamily, WorkingCorrelation as RsWorkingCorrelation,
+};
 use ::inferust::glm::{
     Gamma as RsGamma, InverseGaussian as RsInverseGaussian, Logistic as RsLogistic,
     Poisson as RsPoisson,
 };
+use ::inferust::mixed::MixedLinearModel as RsMixedLinearModel;
 use ::inferust::regression::{Ols as RsOls, Wls as RsWls};
+use ::inferust::survival::{CoxPh as RsCoxPh, KaplanMeier as RsKaplanMeier};
 
 fn to_py_err<E: std::fmt::Display>(e: E) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -776,6 +781,320 @@ impl ZeroInflatedPoisson {
     }
 }
 
+/// A single step of a Kaplan-Meier survival curve.
+#[derive(Clone)]
+#[pyclass(module = "inferust")]
+struct KmStep {
+    #[pyo3(get)]
+    time: f64,
+    #[pyo3(get)]
+    n_at_risk: usize,
+    #[pyo3(get)]
+    n_events: usize,
+    #[pyo3(get)]
+    survival: f64,
+    #[pyo3(get)]
+    ci_lower: f64,
+    #[pyo3(get)]
+    ci_upper: f64,
+}
+
+/// Result of fitting a [`KaplanMeier`] estimator.
+#[pyclass(module = "inferust")]
+struct KaplanMeierResult {
+    #[pyo3(get)]
+    curve: Vec<KmStep>,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    n_events: usize,
+    #[pyo3(get)]
+    rmst: f64,
+    #[pyo3(get)]
+    median_survival: Option<f64>,
+}
+
+/// Kaplan-Meier survival curve estimator.
+///
+/// >>> import inferust
+/// >>> result = inferust.KaplanMeier().fit(times, events)
+#[pyclass(module = "inferust")]
+struct KaplanMeier;
+
+#[pymethods]
+impl KaplanMeier {
+    #[new]
+    fn new() -> Self {
+        KaplanMeier
+    }
+
+    fn fit(&self, times: Vec<f64>, events: Vec<usize>) -> PyResult<KaplanMeierResult> {
+        let result = RsKaplanMeier::new()
+            .fit(&times, &events)
+            .map_err(to_py_err)?;
+        Ok(KaplanMeierResult {
+            curve: result
+                .curve
+                .iter()
+                .map(|s| KmStep {
+                    time: s.time,
+                    n_at_risk: s.n_at_risk,
+                    n_events: s.n_events,
+                    survival: s.survival,
+                    ci_lower: s.ci_lower,
+                    ci_upper: s.ci_upper,
+                })
+                .collect(),
+            n: result.n,
+            n_events: result.n_events,
+            rmst: result.rmst,
+            median_survival: result.median_survival,
+        })
+    }
+}
+
+/// Result of fitting a [`CoxPh`] model.
+#[pyclass(module = "inferust")]
+struct CoxPhResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    hazard_ratios: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    z_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    hr_ci: Vec<(f64, f64)>,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    lr_statistic: f64,
+    #[pyo3(get)]
+    lr_p_value: f64,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    n_events: usize,
+}
+
+/// Cox proportional-hazards regression (Newton-Raphson on the partial likelihood).
+///
+/// >>> import inferust
+/// >>> model = inferust.CoxPh()
+/// >>> result = model.fit(times, events, x)
+#[pyclass(module = "inferust")]
+struct CoxPh {
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl CoxPh {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        CoxPh { feature_names }
+    }
+
+    fn fit(&self, times: Vec<f64>, events: Vec<usize>, x: Vec<Vec<f64>>) -> PyResult<CoxPhResult> {
+        let mut model = RsCoxPh::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&times, &events, &x).map_err(to_py_err)?;
+        Ok(CoxPhResult {
+            coefficients: result.coefficients.clone(),
+            hazard_ratios: result.hazard_ratios.clone(),
+            std_errors: result.std_errors.clone(),
+            z_statistics: result.z_statistics.clone(),
+            p_values: result.p_values.clone(),
+            hr_ci: result.hr_ci.clone(),
+            log_likelihood: result.log_likelihood,
+            lr_statistic: result.lr_statistic,
+            lr_p_value: result.lr_p_value,
+            feature_names: result.feature_names.clone(),
+            n: result.n,
+            n_events: result.n_events,
+        })
+    }
+}
+
+/// Result of fitting a [`MixedLinear`] random-intercept model.
+#[pyclass(module = "inferust")]
+struct MixedLinearResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    t_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    random_intercepts: std::collections::BTreeMap<usize, f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    var_random: f64,
+    #[pyo3(get)]
+    var_residual: f64,
+    #[pyo3(get)]
+    icc: f64,
+    #[pyo3(get)]
+    group_count: usize,
+    #[pyo3(get)]
+    reml_loglik: f64,
+}
+
+/// Random-intercept linear mixed model, fit by EM + exact profile REML.
+///
+/// `groups` assigns each row to a cluster (e.g. subject or site) sharing a
+/// random intercept.
+///
+/// >>> import inferust
+/// >>> model = inferust.MixedLinear()
+/// >>> result = model.fit_random_intercept(x, y, groups)
+#[pyclass(module = "inferust")]
+struct MixedLinear {
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl MixedLinear {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        MixedLinear { feature_names }
+    }
+
+    fn fit_random_intercept(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+    ) -> PyResult<MixedLinearResult> {
+        let mut model = RsMixedLinearModel::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept(&x, &y, &groups)
+            .map_err(to_py_err)?;
+        Ok(MixedLinearResult {
+            coefficients: result.coefficients.clone(),
+            std_errors: result.std_errors.clone(),
+            t_statistics: result.t_statistics.clone(),
+            p_values: result.p_values.clone(),
+            feature_names: result.feature_names.clone(),
+            random_intercepts: result.random_intercepts.clone(),
+            fitted_values: result.fitted_values.clone(),
+            residuals: result.residuals.clone(),
+            var_random: result.variance_components.var_random,
+            var_residual: result.variance_components.var_residual,
+            icc: result.variance_components.icc,
+            group_count: result.group_count,
+            reml_loglik: result.reml_loglik,
+        })
+    }
+}
+
+/// Result of fitting a [`Gee`] model.
+#[pyclass(module = "inferust")]
+struct GeeResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    robust_std_errors: Vec<f64>,
+    #[pyo3(get)]
+    z_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    rho: f64,
+    #[pyo3(get)]
+    cluster_count: usize,
+}
+
+/// Population-averaged GEE regression (binomial or Poisson family) with
+/// sandwich-corrected standard errors, robust to working-correlation
+/// misspecification.
+///
+/// `family` is `"binomial"` or `"poisson"`; `working_correlation` is one of
+/// `"independence"` (default), `"exchangeable"`, or `"ar1"`.
+///
+/// >>> import inferust
+/// >>> model = inferust.Gee(family="poisson")
+/// >>> result = model.fit(x, y, clusters)
+#[pyclass(module = "inferust")]
+struct Gee {
+    family: String,
+    working_correlation: String,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl Gee {
+    #[new]
+    #[pyo3(signature = (family, working_correlation="independence".to_string(), feature_names=None))]
+    fn new(
+        family: String,
+        working_correlation: String,
+        feature_names: Option<Vec<String>>,
+    ) -> Self {
+        Gee {
+            family,
+            working_correlation,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>, clusters: Vec<usize>) -> PyResult<GeeResult> {
+        let family = match self.family.to_lowercase().as_str() {
+            "binomial" => RsGeeFamily::Binomial,
+            "poisson" => RsGeeFamily::Poisson,
+            other => {
+                return Err(to_py_err(format!(
+                    "unknown GEE family '{other}', expected 'binomial' or 'poisson'"
+                )))
+            }
+        };
+        let corr = match self.working_correlation.to_lowercase().as_str() {
+            "independence" => RsWorkingCorrelation::Independence,
+            "exchangeable" => RsWorkingCorrelation::Exchangeable,
+            "ar1" => RsWorkingCorrelation::Ar1,
+            other => {
+                return Err(to_py_err(format!(
+                    "unknown working correlation '{other}', expected 'independence', 'exchangeable', or 'ar1'"
+                )))
+            }
+        };
+        let mut model = RsGee::new(family).with_working_correlation(corr);
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y, &clusters).map_err(to_py_err)?;
+        Ok(GeeResult {
+            coefficients: result.coefficients.clone(),
+            robust_std_errors: result.robust_std_errors.clone(),
+            z_statistics: result.z_statistics.clone(),
+            p_values: result.p_values.clone(),
+            feature_names: result.feature_names.clone(),
+            rho: result.rho,
+            cluster_count: result.cluster_count,
+        })
+    }
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -799,5 +1118,14 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OrderedLogitResult>()?;
     m.add_class::<ZeroInflatedPoisson>()?;
     m.add_class::<ZeroInflatedPoissonResult>()?;
+    m.add_class::<KaplanMeier>()?;
+    m.add_class::<KaplanMeierResult>()?;
+    m.add_class::<KmStep>()?;
+    m.add_class::<CoxPh>()?;
+    m.add_class::<CoxPhResult>()?;
+    m.add_class::<MixedLinear>()?;
+    m.add_class::<MixedLinearResult>()?;
+    m.add_class::<Gee>()?;
+    m.add_class::<GeeResult>()?;
     Ok(())
 }

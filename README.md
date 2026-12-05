@@ -9,7 +9,7 @@ Fit statistical models in Rust and get a full summary: coefficients, standard er
 
 inferust is a statsmodels-style library. You can run OLS and other regressions, GLMs, time series, survival models, and hypothesis tests without leaving Rust.
 
-A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit, and ZeroInflatedPoisson) is also usable directly from **Python**, via `pip install inferust` — see [Installation → Python](#python) below.
+A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, and Gee) is also usable directly from **Python**, via `pip install inferust` — see [Installation → Python](#python) below.
 
 ---
 
@@ -65,8 +65,9 @@ inferust = "0.9"
 
 A growing slice of the crate (`Ols`, `Wls`, `Logistic`, `Probit`, `Poisson`,
 `Gamma`, `InverseGaussian`, `NegativeBinomial`, `MultinomialLogit`,
-`OrderedLogit`, `ZeroInflatedPoisson`) is available to Python, published on
-PyPI as [`inferust`](https://pypi.org/project/inferust/):
+`OrderedLogit`, `ZeroInflatedPoisson`, `KaplanMeier`, `CoxPh`, `MixedLinear`,
+`Gee`) is available to Python, published on PyPI as
+[`inferust`](https://pypi.org/project/inferust/):
 
 ```bash
 pip install inferust   # or: uv pip install inferust
