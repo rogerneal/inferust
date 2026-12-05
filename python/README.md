@@ -3,9 +3,12 @@
 Python bindings for [inferust](https://github.com/rogerneal/inferust), a
 statsmodels-style statistics library written in Rust.
 
-This is an early slice of the full Rust crate: OLS, logistic regression, and
-Poisson regression. More models will be added over time following the same
-pattern.
+This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
+Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
+OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
+Arima, Var, and PanelOls, plus a `DataFrame` for R-style formula fitting
+(`"y ~ x1 + C(group)"`). Ships with type stubs (`.pyi`) for IDE/mypy
+support. More models will be added over time following the same pattern.
 
 ```python
 import inferust
@@ -22,6 +25,55 @@ import inferust
 model = inferust.Logistic()
 result = model.fit(x, y)
 print(result.coefficients, result.p_values)
+```
+
+```python
+import inferust
+
+# Weighted least squares
+result = inferust.Wls().fit(x, y, weights)
+
+# Binary probit
+result = inferust.Probit().fit(x, binary_y)
+
+# Gamma / inverse-Gaussian GLMs for positive, right-skewed outcomes
+result = inferust.Gamma().fit(x, positive_y)
+result = inferust.InverseGaussian().fit(x, positive_y)
+
+# Overdispersed counts
+result = inferust.NegativeBinomial().fit(x, count_y)
+
+# Unordered / ordered categorical outcomes
+result = inferust.MultinomialLogit().fit(x, class_labels)
+result = inferust.OrderedLogit().fit(x, ordered_labels)
+
+# Counts with excess zeros (separate count + inflation design matrices)
+result = inferust.ZeroInflatedPoisson().fit(x, count_y, inflation_x)
+
+# Survival analysis
+km = inferust.KaplanMeier().fit(times, event_indicators)
+cox = inferust.CoxPh().fit(times, event_indicators, x)
+
+# Random-intercept mixed linear model
+result = inferust.MixedLinear().fit_random_intercept(x, y, groups)
+
+# Population-averaged GEE (binomial or poisson family)
+result = inferust.Gee(family="poisson").fit(x, y, clusters)
+
+# Time series
+result = inferust.Arima(p=1, d=0, q=1).fit(y)
+forecast = result.forecast(y, steps=5)
+var_result = inferust.Var(lags=1).fit([y1, y2])
+
+# Panel fixed effects
+result = inferust.PanelOls().fit_entity_fe(x, y, entities)
+
+# Formula API via DataFrame
+df = inferust.DataFrame()
+df.add_column("y", y)
+df.add_column("x1", x1)
+result = df.ols("y ~ x1")
+result = df.glm("y ~ x1", family="poisson")
 ```
 
 ## Building from source

@@ -1,0 +1,101 @@
+name: Build & publish Python wheels
+
+# Builds multi-platform wheels for the `inferust` PyPI package (python/) and,
+# on a tag push, publishes them to PyPI via trusted publishing (OIDC) - no
+# stored API token needed. One-time setup required on pypi.org: add this
+# repo/workflow as a trusted publisher for the `inferust` project
+# (https://docs.pypi.org/trusted-publishers/).
+#
+# On an ordinary push/PR this only builds and sanity-checks wheels (no
+# publish). Use workflow_dispatch or a `python-v*.*.*` tag to publish.
+
+on:
+  push:
+    branches: [main, master]
+    paths: ["python/**"]
+    tags:
+      - "python-v*.*.*"
+  pull_request:
+    branches: [main, master]
+    paths: ["python/**"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        id: setup-python
+        with:
+          python-version: "3.11"
+
+      - name: Pick the interpreter to build against
+        # On Linux the build runs inside maturin-action's manylinux container,
+        # which doesn't see the host's setup-python install, but that image
+        # exposes each bundled CPython as pythonX.Y on PATH, so name the
+        # version directly. On macOS/Windows the build runs on the host
+        # runner itself, so point at the exact interpreter setup-python just
+        # installed; `--find-interpreter` was tried instead but on a Windows
+        # runner it picked up an unrelated pre-release Python 3.15 that PyO3
+        # doesn't support yet.
+        id: interpreter
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            echo "args=--interpreter python3.11" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--interpreter ${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          target: ${{ matrix.os == 'macos-latest' && 'universal2-apple-darwin' || '' }}
+          args: --release --out dist ${{ steps.interpreter.outputs.args }}
+          manylinux: auto
+
+      - name: Install and smoke-test the wheel
+        shell: bash
+        run: |
+          pip install pytest
+          pip install python/dist/*.whl --force-reinstall
+          pytest python/tests/ -v
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: python/dist/*.whl
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/python-v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # required for PyPI trusted publishing (OIDC)
+    steps:
+      - name: Download all wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
