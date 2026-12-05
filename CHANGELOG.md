@@ -2,6 +2,19 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.2.0] - 2026-12-05
+
+### Added
+
+- **Expanded Python bindings** - the `pyo3`/`maturin`-based `python/` package
+  now also exposes `Wls`, `Probit`, `Gamma`, `InverseGaussian`,
+  `NegativeBinomial`, `MultinomialLogit`, `OrderedLogit`, and
+  `ZeroInflatedPoisson`, in addition to the existing `Ols`, `Logistic`, and
+  `Poisson` - 11 models total, up from 3. All built and verified end to end
+  against the crate's existing models. This is a version bump of the
+  separately-versioned `inferust` PyPI package only; the Rust crate's public
+  API is unchanged.
+
 ## [0.9.1] - 2026-12-05
 
 ### Fixed
@@ -31,8 +44,8 @@ All notable changes to `inferust` are documented here. This project follows sema
 - **Python bindings (early slice)** - a `pyo3`/`maturin`-based `python/`
   package exposing `Ols`, `Logistic`, and `Poisson` to Python, built and
   verified end to end (including error propagation) against the crate's
-  existing models. Not yet published to PyPI; more models will be added
-  incrementally following the same pattern.
+  existing models. Published to PyPI as `inferust` 0.1.0; more models will
+  be added incrementally following the same pattern.
 
 ## [0.9.0] - 2026-12-04
 

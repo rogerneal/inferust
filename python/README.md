@@ -3,9 +3,10 @@
 Python bindings for [inferust](https://github.com/rogerneal/inferust), a
 statsmodels-style statistics library written in Rust.
 
-This is an early slice of the full Rust crate: OLS, logistic regression, and
-Poisson regression. More models will be added over time following the same
-pattern.
+This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
+Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
+OrderedLogit, and ZeroInflatedPoisson. More models (time series, survival,
+panel/mixed) will be added over time following the same pattern.
 
 ```python
 import inferust
@@ -22,6 +23,30 @@ import inferust
 model = inferust.Logistic()
 result = model.fit(x, y)
 print(result.coefficients, result.p_values)
+```
+
+```python
+import inferust
+
+# Weighted least squares
+result = inferust.Wls().fit(x, y, weights)
+
+# Binary probit
+result = inferust.Probit().fit(x, binary_y)
+
+# Gamma / inverse-Gaussian GLMs for positive, right-skewed outcomes
+result = inferust.Gamma().fit(x, positive_y)
+result = inferust.InverseGaussian().fit(x, positive_y)
+
+# Overdispersed counts
+result = inferust.NegativeBinomial().fit(x, count_y)
+
+# Unordered / ordered categorical outcomes
+result = inferust.MultinomialLogit().fit(x, class_labels)
+result = inferust.OrderedLogit().fit(x, ordered_labels)
+
+# Counts with excess zeros (separate count + inflation design matrices)
+result = inferust.ZeroInflatedPoisson().fit(x, count_y, inflation_x)
 ```
 
 ## Building from source
