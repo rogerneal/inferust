@@ -44,14 +44,22 @@ jobs:
         with:
           working-directory: python
           target: ${{ matrix.os == 'macos-latest' && 'universal2-apple-darwin' || '' }}
-          args: --release --out dist
+          # --find-interpreter builds one wheel per Python found (the
+          # manylinux container's own bundled set on Linux; whatever's on
+          # PATH on macOS/Windows), since without it maturin-action's
+          # manylinux image defaults to a single bundled cp39 that doesn't
+          # necessarily match the interpreter used to smoke-test below.
+          args: --release --out dist --find-interpreter
           manylinux: auto
 
       - name: Install and smoke-test the wheel
         shell: bash
         run: |
           pip install pytest
-          pip install python/dist/*.whl --force-reinstall
+          # --find-links (not a glob of all *.whl) lets pip pick the one
+          # wheel, among however many --find-interpreter produced, that
+          # actually matches this interpreter's ABI/platform tag.
+          pip install inferust --no-index --find-links python/dist --force-reinstall
           pytest python/tests/ -v
 
       - name: Upload wheel artifact

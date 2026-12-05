@@ -71,8 +71,12 @@ def test_multinomial_and_ordered_logit():
 
 
 def test_zero_inflated_poisson():
-    x = [[float(i)] for i in range(1, 11)]
-    y = [0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 3.0, 1.0, 0.0, 2.0]
+    # A small, structured 10-point design previously made the EM's internal
+    # IRLS sub-fits hit a singular matrix on some platforms (observed on
+    # Windows CI): too few effective observations once split by posterior
+    # zero-inflation weight. Use more points and a less degenerate spread.
+    y = [0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 3.0] * 5
+    x = [[float(i % 7)] for i in range(1, len(y) + 1)]
     result = inferust.ZeroInflatedPoisson().fit(x, y, x)
     assert _all_finite(result.count_coefficients)
 

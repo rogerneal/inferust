@@ -13,3 +13,4 @@ bench/bench_*
 # Benchmark run logs are machine-specific; keep them out of the repo.
 bench/results/
 .vscode/
+python/dist
