@@ -5,9 +5,9 @@
 //!
 //! A growing slice of the crate (OLS, WLS, logistic, Probit, Poisson, Gamma,
 //! InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit,
-//! ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, and Gee) is also
-//! usable directly from Python via `pip install inferust` /
-//! `uv pip install inferust` — see
+//! ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee, Arima, Var, and
+//! PanelOls, plus a formula-based `DataFrame`) is also usable directly from
+//! Python via `pip install inferust` / `uv pip install inferust` — see
 //! [`python/`](https://github.com/rogerneal/inferust/tree/master/python) for
 //! the `pyo3`/`maturin`-based bindings and build-from-source instructions.
 //!

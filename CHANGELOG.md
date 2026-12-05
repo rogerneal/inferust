@@ -2,6 +2,27 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.4.0] - 2026-12-05
+
+### Added
+
+- **Time series, panel, and formula bindings** - the `pyo3`/`maturin`-based
+  `python/` package now also exposes `Arima` (CSS or exact MLE, with
+  `.forecast`), `Var` (with `.forecast`), `PanelOls` (entity/time/two-way
+  fixed effects), and a formula-based `DataFrame` (`.ols(formula)` and
+  `.glm(formula, family=...)`, R-style syntax e.g. `"y ~ x1 + C(group)"`) -
+  19 models total, up from 15.
+- **Type stubs** - `python/inferust.pyi` and a `py.typed` marker, picked up
+  automatically by maturin so the built wheel ships as a typed `inferust`
+  package (IDE/mypy support).
+- **Python test suite** - `python/tests/test_bindings.py` (pytest), wired
+  into a new `python-bindings` CI job that builds the wheel and runs it on
+  every push/PR touching `python/`.
+- **Multi-platform wheel workflow** - `.github/workflows/publish-python.yml`
+  builds Linux/macOS/Windows wheels via `maturin-action` and publishes to
+  PyPI through trusted publishing (OIDC) on a `python-v*.*.*` tag. Requires
+  a one-time trusted-publisher setup on pypi.org before it can publish.
+
 ## Python package [0.3.0] - 2026-12-05
 
 ### Added

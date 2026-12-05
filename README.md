@@ -9,7 +9,7 @@ Fit statistical models in Rust and get a full summary: coefficients, standard er
 
 inferust is a statsmodels-style library. You can run OLS and other regressions, GLMs, time series, survival models, and hypothesis tests without leaving Rust.
 
-A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, and Gee) is also usable directly from **Python**, via `pip install inferust` — see [Installation → Python](#python) below.
+A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee, Arima, Var, and PanelOls, plus a formula-based `DataFrame`) is also usable directly from **Python**, via `pip install inferust` — see [Installation → Python](#python) below.
 
 ---
 
@@ -66,8 +66,9 @@ inferust = "0.9"
 A growing slice of the crate (`Ols`, `Wls`, `Logistic`, `Probit`, `Poisson`,
 `Gamma`, `InverseGaussian`, `NegativeBinomial`, `MultinomialLogit`,
 `OrderedLogit`, `ZeroInflatedPoisson`, `KaplanMeier`, `CoxPh`, `MixedLinear`,
-`Gee`) is available to Python, published on PyPI as
-[`inferust`](https://pypi.org/project/inferust/):
+`Gee`, `Arima`, `Var`, `PanelOls`) is available to Python, published on PyPI
+as [`inferust`](https://pypi.org/project/inferust/), with type stubs for
+IDE/mypy support:
 
 ```bash
 pip install inferust   # or: uv pip install inferust
@@ -82,6 +83,12 @@ print(result.summary())
 result = inferust.Logistic().fit(x, binary_y)
 result = inferust.Probit().fit(x, binary_y)
 result = inferust.Gamma().fit(x, positive_y)
+
+# R-style formula API
+df = inferust.DataFrame()
+df.add_column("y", y)
+df.add_column("x1", x1)
+result = df.ols("y ~ x1")
 ```
 
 The bindings are built with [PyO3](https://pyo3.rs)/[maturin](https://www.maturin.rs/)

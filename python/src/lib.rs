@@ -5,6 +5,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use ::inferust::data::DataFrame as RsDataFrame;
 use ::inferust::discrete::{
     MultinomialLogit as RsMultinomialLogit, NegativeBinomial as RsNegativeBinomial,
     OrderedLogit as RsOrderedLogit, Probit as RsProbit,
@@ -17,9 +18,12 @@ use ::inferust::glm::{
     Gamma as RsGamma, InverseGaussian as RsInverseGaussian, Logistic as RsLogistic,
     Poisson as RsPoisson,
 };
+use ::inferust::glm_family::{GlmFamily as RsGlmFamily, GlmResult as RsGlmResult};
 use ::inferust::mixed::MixedLinearModel as RsMixedLinearModel;
+use ::inferust::panel::PanelOls as RsPanelOls;
 use ::inferust::regression::{Ols as RsOls, Wls as RsWls};
 use ::inferust::survival::{CoxPh as RsCoxPh, KaplanMeier as RsKaplanMeier};
+use ::inferust::time_series::{Arima as RsArima, ArimaMethod as RsArimaMethod, Var as RsVar};
 
 fn to_py_err<E: std::fmt::Display>(e: E) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -1095,6 +1099,383 @@ impl Gee {
     }
 }
 
+/// Result of fitting an [`Arima`] model.
+#[pyclass(module = "inferust")]
+struct ArimaResult {
+    #[pyo3(get)]
+    intercept: f64,
+    #[pyo3(get)]
+    ar_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    ma_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    sigma2: f64,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    p: usize,
+    #[pyo3(get)]
+    d: usize,
+    #[pyo3(get)]
+    q: usize,
+    inner: ::inferust::time_series::ArimaResult,
+}
+
+#[pymethods]
+impl ArimaResult {
+    /// Forecast `steps` observations ahead on the original (un-differenced) scale.
+    ///
+    /// `history` should be the full original series passed to `Arima.fit`.
+    fn forecast(&self, history: Vec<f64>, steps: usize) -> PyResult<Vec<f64>> {
+        self.inner.forecast(&history, steps).map_err(to_py_err)
+    }
+}
+
+/// ARIMA(p, d, q) model, fit by conditional sum of squares (default) or exact
+/// Gaussian MLE via a state-space Kalman filter.
+///
+/// >>> import inferust
+/// >>> model = inferust.Arima(p=1, d=0, q=1)
+/// >>> result = model.fit(y)
+/// >>> result.forecast(y, steps=5)
+#[pyclass(module = "inferust")]
+struct Arima {
+    p: usize,
+    d: usize,
+    q: usize,
+    exact_mle: bool,
+}
+
+#[pymethods]
+impl Arima {
+    #[new]
+    #[pyo3(signature = (p, d, q, exact_mle=false))]
+    fn new(p: usize, d: usize, q: usize, exact_mle: bool) -> Self {
+        Arima { p, d, q, exact_mle }
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<ArimaResult> {
+        let mut model = RsArima::new(self.p, self.d, self.q);
+        if self.exact_mle {
+            model = model.with_method(RsArimaMethod::ExactMle);
+        }
+        let result = model.fit(&y).map_err(to_py_err)?;
+        Ok(ArimaResult {
+            intercept: result.intercept,
+            ar_coefficients: result.ar_coefficients.clone(),
+            ma_coefficients: result.ma_coefficients.clone(),
+            fitted_values: result.fitted_values.clone(),
+            residuals: result.residuals.clone(),
+            sigma2: result.sigma2,
+            log_likelihood: result.log_likelihood,
+            aic: result.aic,
+            bic: result.bic,
+            n: result.n,
+            p: result.p,
+            d: result.d,
+            q: result.q,
+            inner: result,
+        })
+    }
+}
+
+/// Result of fitting a [`Var`] model.
+#[pyclass(module = "inferust")]
+struct VarResult {
+    #[pyo3(get)]
+    coefficients: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    residuals: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    lags: usize,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+    inner: ::inferust::time_series::VarResult,
+}
+
+#[pymethods]
+impl VarResult {
+    /// Forecast `steps` observations ahead for each of the k variables.
+    ///
+    /// `history` is a list of k series (each the full series passed to `Var.fit`).
+    /// Returns a list of k lists, each of length `steps`.
+    fn forecast(&self, history: Vec<Vec<f64>>, steps: usize) -> PyResult<Vec<Vec<f64>>> {
+        self.inner.forecast(&history, steps).map_err(to_py_err)
+    }
+}
+
+/// VAR(p) model for k-variate time series: each variable regressed on p lags
+/// of all k variables by OLS.
+///
+/// >>> import inferust
+/// >>> model = inferust.Var(lags=1)
+/// >>> result = model.fit([y1, y2])
+/// >>> result.forecast([y1, y2], steps=5)
+#[pyclass(module = "inferust")]
+struct Var {
+    lags: usize,
+}
+
+#[pymethods]
+impl Var {
+    #[new]
+    fn new(lags: usize) -> Self {
+        Var { lags }
+    }
+
+    fn fit(&self, series: Vec<Vec<f64>>) -> PyResult<VarResult> {
+        let result = RsVar::new(self.lags).fit(&series).map_err(to_py_err)?;
+        Ok(VarResult {
+            coefficients: result.coefficients.clone(),
+            residuals: result.residuals.clone(),
+            n: result.n,
+            k: result.k,
+            lags: result.lags,
+            aic: result.aic,
+            bic: result.bic,
+            inner: result,
+        })
+    }
+}
+
+/// Panel OLS with entity, time, or two-way fixed effects, fit by the within
+/// (demeaning) transform. Returns the same result type as [`Ols`], with no
+/// intercept (absorbed by the fixed effects).
+///
+/// >>> import inferust
+/// >>> model = inferust.PanelOls()
+/// >>> result = model.fit_entity_fe(x, y, entities)
+#[pyclass(module = "inferust")]
+struct PanelOls {
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl PanelOls {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        PanelOls { feature_names }
+    }
+
+    fn fit_entity_fe(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        entities: Vec<usize>,
+    ) -> PyResult<OlsResult> {
+        let mut model = RsPanelOls::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit_entity_fe(&x, &y, &entities).map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+
+    fn fit_time_fe(&self, x: Vec<Vec<f64>>, y: Vec<f64>, times: Vec<usize>) -> PyResult<OlsResult> {
+        let mut model = RsPanelOls::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit_time_fe(&x, &y, &times).map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+
+    fn fit_two_way_fe(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        entities: Vec<usize>,
+        times: Vec<usize>,
+    ) -> PyResult<OlsResult> {
+        let mut model = RsPanelOls::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_two_way_fe(&x, &y, &entities, &times)
+            .map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+}
+
+fn ols_result_from_rust(result: ::inferust::regression::OlsResult) -> OlsResult {
+    OlsResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        t_statistics: result.t_statistics.clone(),
+        p_values: result.p_values.clone(),
+        r_squared: result.r_squared,
+        adj_r_squared: result.adj_r_squared,
+        f_statistic: result.f_statistic,
+        f_p_value: result.f_p_value,
+        aic: result.aic,
+        bic: result.bic,
+        condition_number: result.condition_number,
+        fitted_values: result.fitted_values.clone(),
+        residuals: result.residuals.clone(),
+        feature_names: result.feature_names.clone(),
+        summary_text: result.summary(),
+    }
+}
+
+fn glm_result_to_py(py: Python<'_>, result: RsGlmResult) -> PyResult<PyObject> {
+    match result {
+        RsGlmResult::Gaussian(r) => Ok(Py::new(py, ols_result_from_rust(r))?.into_any()),
+        RsGlmResult::Binomial(r) => Ok(Py::new(
+            py,
+            LogisticResult {
+                coefficients: r.coefficients.clone(),
+                std_errors: r.std_errors.clone(),
+                z_statistics: r.z_statistics.clone(),
+                p_values: r.p_values.clone(),
+                fitted_probabilities: r.fitted_probabilities.clone(),
+                log_likelihood: r.log_likelihood,
+                pseudo_r_squared: r.pseudo_r_squared,
+                aic: r.aic,
+                bic: r.bic,
+                feature_names: r.feature_names.clone(),
+            },
+        )?
+        .into_any()),
+        RsGlmResult::Poisson(r) => Ok(Py::new(
+            py,
+            PoissonResult {
+                coefficients: r.coefficients.clone(),
+                std_errors: r.std_errors.clone(),
+                z_statistics: r.z_statistics.clone(),
+                p_values: r.p_values.clone(),
+                fitted_values: r.fitted_values.clone(),
+                log_likelihood: r.log_likelihood,
+                pseudo_r_squared: r.pseudo_r_squared,
+                deviance: r.deviance,
+                aic: r.aic,
+                bic: r.bic,
+                feature_names: r.feature_names.clone(),
+            },
+        )?
+        .into_any()),
+        RsGlmResult::Gamma(r) => Ok(Py::new(
+            py,
+            GammaResult {
+                coefficients: r.coefficients.clone(),
+                std_errors: r.std_errors.clone(),
+                z_statistics: r.z_statistics.clone(),
+                p_values: r.p_values.clone(),
+                fitted_values: r.fitted_values.clone(),
+                log_likelihood: r.log_likelihood,
+                pseudo_r_squared: r.pseudo_r_squared,
+                deviance: r.deviance,
+                dispersion: r.dispersion,
+                aic: r.aic,
+                bic: r.bic,
+                feature_names: r.feature_names.clone(),
+            },
+        )?
+        .into_any()),
+        RsGlmResult::InverseGaussian(r) => Ok(Py::new(
+            py,
+            InverseGaussianResult {
+                coefficients: r.coefficients.clone(),
+                std_errors: r.std_errors.clone(),
+                z_statistics: r.z_statistics.clone(),
+                p_values: r.p_values.clone(),
+                fitted_values: r.fitted_values.clone(),
+                log_likelihood: r.log_likelihood,
+                pseudo_r_squared: r.pseudo_r_squared,
+                deviance: r.deviance,
+                dispersion: r.dispersion,
+                aic: r.aic,
+                bic: r.bic,
+                feature_names: r.feature_names.clone(),
+            },
+        )?
+        .into_any()),
+    }
+}
+
+/// Minimal named-column data frame for R-style formula fitting.
+///
+/// Formula syntax: `"y ~ x1 + x2"` (main effects), `"y ~ x1 + x2 - 1"` (no
+/// intercept), `"y ~ C(group) + x1"` (inline one-hot encoding), `"y ~ x1:x2"`
+/// (interaction), `"y ~ x1 * x2"` (main effects + interaction), and
+/// `"y ~ log(x) + sqrt(z)"` (numeric transforms).
+///
+/// >>> import inferust
+/// >>> df = inferust.DataFrame()
+/// >>> df.add_column("y", y)
+/// >>> df.add_column("x1", x1)
+/// >>> result = df.ols("y ~ x1")
+/// >>> result = df.glm("y ~ x1", family="poisson")
+#[pyclass(module = "inferust")]
+struct DataFrame {
+    inner: RsDataFrame,
+}
+
+#[pymethods]
+impl DataFrame {
+    #[new]
+    fn new() -> Self {
+        DataFrame {
+            inner: RsDataFrame::new(),
+        }
+    }
+
+    /// Add a numeric column. All columns must have the same length.
+    fn add_column(&mut self, name: String, values: Vec<f64>) -> PyResult<()> {
+        self.inner.add_column(name, values).map_err(to_py_err)
+    }
+
+    /// Add a string/categorical column. Use `C(name)` in a formula to
+    /// one-hot encode it (treatment coding, smallest level as reference).
+    fn add_categorical_column(&mut self, name: String, values: Vec<String>) -> PyResult<()> {
+        self.inner
+            .add_categorical_column(name, values)
+            .map_err(to_py_err)
+    }
+
+    fn ols(&self, formula: &str) -> PyResult<OlsResult> {
+        let result = self.inner.ols(formula).map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+
+    /// Fit a GLM: `family` is one of `"gaussian"`, `"binomial"`, `"poisson"`,
+    /// `"gamma"`, or `"inverse_gaussian"`. The return type varies with the
+    /// family (e.g. `LogisticResult` for `"binomial"`).
+    fn glm(&self, py: Python<'_>, formula: &str, family: &str) -> PyResult<PyObject> {
+        let family = match family.to_lowercase().as_str() {
+            "gaussian" => RsGlmFamily::Gaussian,
+            "binomial" => RsGlmFamily::Binomial,
+            "poisson" => RsGlmFamily::Poisson,
+            "gamma" => RsGlmFamily::Gamma,
+            "inverse_gaussian" => RsGlmFamily::InverseGaussian,
+            other => {
+                return Err(to_py_err(format!(
+                    "unknown GLM family '{other}', expected 'gaussian', 'binomial', 'poisson', 'gamma', or 'inverse_gaussian'"
+                )))
+            }
+        };
+        let result = self.inner.glm(formula, family).map_err(to_py_err)?;
+        glm_result_to_py(py, result)
+    }
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -1127,5 +1508,11 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<MixedLinearResult>()?;
     m.add_class::<Gee>()?;
     m.add_class::<GeeResult>()?;
+    m.add_class::<Arima>()?;
+    m.add_class::<ArimaResult>()?;
+    m.add_class::<Var>()?;
+    m.add_class::<VarResult>()?;
+    m.add_class::<PanelOls>()?;
+    m.add_class::<DataFrame>()?;
     Ok(())
 }

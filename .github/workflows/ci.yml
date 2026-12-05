@@ -77,3 +77,42 @@ jobs:
 
       - name: Check against the declared rust-version
         run: cargo check --all-targets
+
+  python-bindings:
+    name: Python bindings (build & test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            python/target
+          key: ${{ runner.os }}-cargo-python-${{ hashFiles('python/Cargo.toml') }}
+
+      - name: Check formatting
+        working-directory: python
+        run: cargo fmt --all --check
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install maturin and pytest
+        run: pip install maturin pytest
+
+      - name: Build and install the wheel
+        working-directory: python
+        run: maturin build --release && pip install target/wheels/*.whl --force-reinstall
+
+      - name: Run Python binding tests
+        working-directory: python
+        run: pytest tests/ -v
