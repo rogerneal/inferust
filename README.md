@@ -56,8 +56,29 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-inferust = "0.8"
+inferust = "0.9"
 ```
+
+### Python
+
+An early slice of the crate (`Ols`, `Logistic`, `Poisson`) is available to
+Python via [PyO3](https://pyo3.rs)/[maturin](https://www.maturin.rs/) in
+[`python/`](python/). It's not yet published to PyPI; build it locally with:
+
+```bash
+cd python
+pip install maturin   # or: uv pip install maturin
+maturin develop
+```
+
+```python
+import inferust
+
+result = inferust.Ols().fit(x, y)
+print(result.summary())
+```
+
+More models will be added to the Python surface following the same pattern.
 
 ---
 
