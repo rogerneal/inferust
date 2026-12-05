@@ -9,20 +9,28 @@ pub fn mat_vec_mul(x_mat: &DMatrix<f64>, beta: &DVector<f64>) -> Vec<f64> {
     (x_mat * beta).iter().cloned().collect()
 }
 
-/// Incrementally accumulate `X' diag(w) X` for an `n × k` design matrix.
+/// Incrementally accumulate `X' diag(w) X` for an `n x k` design matrix.
+///
+/// `x_mat` is stored column-major, so the loop iterates over the small
+/// (j, l) coefficient pairs in the outer loop and rows in the inner loop
+/// over contiguous column slices: this turns an O(n * k^2) walk of
+/// strided scalar accesses into k*(k+1)/2 contiguous, auto-vectorizable
+/// passes over the data, which matters a lot at large n since this runs
+/// every IRLS iteration.
 pub fn accumulate_xtwx(x_mat: &DMatrix<f64>, weights: &[f64], k: usize) -> DMatrix<f64> {
     let n = weights.len();
     let mut xtwx = DMatrix::zeros(k, k);
-    for i in 0..n {
-        let wi = weights[i];
-        if wi == 0.0 {
-            continue;
-        }
-        for j in 0..k {
-            let xij = x_mat[(i, j)];
-            for l in 0..=j {
-                xtwx[(j, l)] += wi * xij * x_mat[(i, l)];
+    let data = x_mat.as_slice();
+    let column = |j: usize| &data[j * n..j * n + n];
+    for j in 0..k {
+        let col_j = column(j);
+        for l in 0..=j {
+            let col_l = column(l);
+            let mut acc = 0.0_f64;
+            for i in 0..n {
+                acc += weights[i] * col_j[i] * col_l[i];
             }
+            xtwx[(j, l)] = acc;
         }
     }
     for j in 0..k {
@@ -33,19 +41,20 @@ pub fn accumulate_xtwx(x_mat: &DMatrix<f64>, weights: &[f64], k: usize) -> DMatr
     xtwx
 }
 
-/// Incrementally accumulate `X' diag(w) z`.
+/// Incrementally accumulate `X' diag(w) z`, with the same column-major,
+/// cache-friendly access pattern as [`accumulate_xtwx`].
 pub fn accumulate_xtwz(x_mat: &DMatrix<f64>, weights: &[f64], z: &[f64], k: usize) -> DVector<f64> {
     let n = weights.len();
     let mut xtwz = DVector::zeros(k);
-    for i in 0..n {
-        let wi = weights[i];
-        if wi == 0.0 {
-            continue;
+    let data = x_mat.as_slice();
+    let column = |j: usize| &data[j * n..j * n + n];
+    for j in 0..k {
+        let col_j = column(j);
+        let mut acc = 0.0_f64;
+        for i in 0..n {
+            acc += col_j[i] * weights[i] * z[i];
         }
-        let wiz = wi * z[i];
-        for j in 0..k {
-            xtwz[j] += x_mat[(i, j)] * wiz;
-        }
+        xtwz[j] = acc;
     }
     xtwz
 }

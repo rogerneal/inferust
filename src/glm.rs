@@ -1883,15 +1883,29 @@ fn score_rows(x_mat: &DMatrix<f64>, factors: &[f64]) -> Vec<Vec<f64>> {
 fn glm_leverages(x_mat: &DMatrix<f64>, bread: &DMatrix<f64>, weights: &[f64]) -> Vec<f64> {
     let n = x_mat.nrows();
     let k = x_mat.ncols();
-    let mut leverage = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut h = 0.0;
-        for j in 0..k {
-            for l in 0..k {
-                h += x_mat[(i, j)] * bread[(j, l)] * x_mat[(i, l)];
+    let mut leverage = vec![0.0_f64; n];
+    // Same column-major, cache-friendly reorganization as
+    // `regression::ols::leverage_values`: iterate over the small (j, l)
+    // pairs in the outer loop and rows in the inner loop over contiguous
+    // column slices, exploiting the symmetry of `bread`.
+    let data = x_mat.as_slice();
+    let column = |j: usize| &data[j * n..j * n + n];
+    for j in 0..k {
+        let col_j = column(j);
+        for l in j..k {
+            let weight = bread[(j, l)];
+            if weight == 0.0 {
+                continue;
+            }
+            let factor = if j == l { weight } else { 2.0 * weight };
+            let col_l = column(l);
+            for i in 0..n {
+                leverage[i] += factor * col_j[i] * col_l[i];
             }
         }
-        leverage.push(h * weights[i]);
+    }
+    for i in 0..n {
+        leverage[i] *= weights[i];
     }
     leverage
 }

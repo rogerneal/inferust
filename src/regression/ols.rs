@@ -694,7 +694,10 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
 
     let x_raw = DMatrix::from_row_slice(n, ncols, &design);
     let y_raw = DVector::from_column_slice(y);
-    let (x_fit, y_fit) = if let Some(weights) = weights {
+    // When there are no weights, x_fit/y_fit are identical to x_raw/y_raw,
+    // so borrow them instead of paying for a second full copy of the
+    // (potentially large) design matrix.
+    let weighted = weights.map(|weights| {
         let mut weighted_design = Vec::with_capacity(n * ncols);
         let mut weighted_y = Vec::with_capacity(n);
         for i in 0..n {
@@ -708,37 +711,46 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
             DMatrix::from_row_slice(n, ncols, &weighted_design),
             DVector::from_column_slice(&weighted_y),
         )
-    } else {
-        (x_raw.clone(), y_raw.clone())
+    });
+    let (x_fit, y_fit): (&DMatrix<f64>, &DVector<f64>) = match &weighted {
+        Some((wx, wy)) => (wx, wy),
+        None => (&x_raw, &y_raw),
     };
 
-    let xtx = x_fit.transpose() * &x_fit;
-    let xty = x_fit.transpose() * &y_fit;
-    let (beta, xtx_inv) = match solver {
+    let xtx = x_fit.transpose() * x_fit;
+    let xty = x_fit.transpose() * y_fit;
+    let (beta, xtx_inv, condition_number) = match solver {
         OlsSolver::Cholesky => {
             let cholesky = xtx
                 .clone()
                 .cholesky()
                 .ok_or(InferustError::SingularMatrix)?;
-            (cholesky.solve(&xty), cholesky.inverse())
+            // cond(X) == cond(L) where X'X = L L^T, so compute it from the
+            // already-factored ncols x ncols Cholesky triangle instead of a
+            // fresh O(n * ncols^2) SVD of the full n-row design matrix.
+            let condition_number = condition_number_from_matrix(&cholesky.l());
+            (cholesky.solve(&xty), cholesky.inverse(), condition_number)
         }
         OlsSolver::Svd => {
             // Do not form normal equations on the stable path: doing so squares
             // the condition number and can make a full-rank design look singular.
             let svd = x_fit.clone().svd(true, true);
+            let condition_number = condition_number_from_singular_values(
+                svd.singular_values.iter().cloned().collect(),
+            );
             let pseudo_inverse = svd
                 .pseudo_inverse(1e-12)
                 .map_err(|_| InferustError::SingularMatrix)?;
-            let beta = &pseudo_inverse * &y_fit;
+            let beta = &pseudo_inverse * y_fit;
             let xtx_inv = &pseudo_inverse * pseudo_inverse.transpose();
-            (beta, xtx_inv)
+            (beta, xtx_inv, condition_number)
         }
     };
 
     let y_hat = &x_raw * &beta;
     let fitted_values: Vec<f64> = y_hat.iter().cloned().collect();
     let residuals: Vec<f64> = (0..n).map(|i| y[i] - y_hat[i]).collect();
-    let leverage = leverage_values(&x_fit, &xtx_inv);
+    let leverage = leverage_values(x_fit, &xtx_inv);
 
     let k = if add_intercept { ncols - 1 } else { ncols };
     let df_resid = n - ncols;
@@ -752,7 +764,6 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
         uncentered_sst
     };
     let sse = sst - ssr;
-    let condition_number = condition_number(&x_fit);
     let s2 = ssr / df_resid as f64;
     let r_squared = if sst == 0.0 { 1.0 } else { 1.0 - ssr / sst };
     let adj_r_squared = if add_intercept {
@@ -787,7 +798,7 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
     };
     let cov_beta = coefficient_covariance(
         covariance.clone(),
-        &x_fit,
+        x_fit,
         &xtx_inv,
         &covariance_residuals,
         &leverage,
@@ -930,9 +941,16 @@ fn robust_f_statistic(
     Some((beta.transpose() * inv * beta)[(0, 0)] / q as f64)
 }
 
-fn condition_number(x_mat: &DMatrix<f64>) -> f64 {
-    let svd = x_mat.clone().svd(false, false);
-    let mut singular_values = svd.singular_values.iter().cloned().collect::<Vec<_>>();
+/// Condition number of a small (ncols x ncols) matrix, via its own SVD.
+/// Used on the Cholesky factor `L` (where `X'X = L L^T`), whose condition
+/// number equals `cond(X)` but costs O(ncols^3) instead of a full O(n *
+/// ncols^2) SVD of the n-row design matrix.
+fn condition_number_from_matrix(small_mat: &DMatrix<f64>) -> f64 {
+    let svd = small_mat.clone().svd(false, false);
+    condition_number_from_singular_values(svd.singular_values.iter().cloned().collect())
+}
+
+fn condition_number_from_singular_values(mut singular_values: Vec<f64>) -> f64 {
     singular_values.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let smallest = singular_values[0];
     let largest = singular_values[singular_values.len() - 1];
@@ -972,16 +990,30 @@ fn jarque_bera(residuals: &[f64]) -> Result<(f64, f64, f64, f64)> {
 fn leverage_values(x_mat: &DMatrix<f64>, xtx_inv: &DMatrix<f64>) -> Vec<f64> {
     let n = x_mat.nrows();
     let ncols = x_mat.ncols();
-    let mut leverage = Vec::with_capacity(n);
+    let mut leverage = vec![0.0_f64; n];
 
-    for i in 0..n {
-        let mut h = 0.0;
-        for j in 0..ncols {
-            for k in 0..ncols {
-                h += x_mat[(i, j)] * xtx_inv[(j, k)] * x_mat[(i, k)];
+    // `x_mat` is stored column-major, so a naive row-major (i, j, k) walk
+    // strides across memory on every inner-loop access. Instead, iterate
+    // over the small (j, k) pairs in the outer loop and rows in the inner
+    // loop, over contiguous column slices: this cuts an O(n * ncols^2) walk
+    // of strided scalar accesses down to ncols*(ncols+1)/2 contiguous,
+    // auto-vectorizable passes over the data (and exploits the symmetry of
+    // `xtx_inv` to halve the off-diagonal work).
+    let data = x_mat.as_slice();
+    let column = |j: usize| &data[j * n..j * n + n];
+    for j in 0..ncols {
+        let col_j = column(j);
+        for k in j..ncols {
+            let weight = xtx_inv[(j, k)];
+            if weight == 0.0 {
+                continue;
+            }
+            let factor = if j == k { weight } else { 2.0 * weight };
+            let col_k = column(k);
+            for i in 0..n {
+                leverage[i] += factor * col_j[i] * col_k[i];
             }
         }
-        leverage.push(h);
     }
 
     leverage
@@ -1010,25 +1042,36 @@ fn coefficient_covariance(
 
     let n = x_mat.nrows();
     let ncols = x_mat.ncols();
-    let mut meat = DMatrix::zeros(ncols, ncols);
 
-    for i in 0..n {
-        let denom = (1.0 - leverage[i]).max(f64::EPSILON);
-        let weight = match covariance {
-            OlsCovariance::Nonrobust
-            | OlsCovariance::Hac { .. }
-            | OlsCovariance::Cluster { .. } => unreachable!(),
-            OlsCovariance::Hc0 | OlsCovariance::Hc1 => residuals[i].powi(2),
-            OlsCovariance::Hc2 => residuals[i].powi(2) / denom,
-            OlsCovariance::Hc3 => residuals[i].powi(2) / denom.powi(2),
-        };
-
+    // meat = X' diag(weight) X = (sqrt(weight) .* X)' (sqrt(weight) .* X):
+    // scale each row by sqrt(weight) in one O(n) pass, then let nalgebra's
+    // optimized GEMM do the O(n * ncols^2) product, instead of a hand-rolled
+    // triple loop that strides across the column-major matrix.
+    let sqrt_weight: Vec<f64> = (0..n)
+        .map(|i| {
+            let denom = (1.0 - leverage[i]).max(f64::EPSILON);
+            let weight = match covariance {
+                OlsCovariance::Nonrobust | OlsCovariance::Hac { .. } | OlsCovariance::Cluster { .. } => {
+                    unreachable!()
+                }
+                OlsCovariance::Hc0 | OlsCovariance::Hc1 => residuals[i].powi(2),
+                OlsCovariance::Hc2 => residuals[i].powi(2) / denom,
+                OlsCovariance::Hc3 => residuals[i].powi(2) / denom.powi(2),
+            };
+            weight.sqrt()
+        })
+        .collect();
+    let mut weighted = x_mat.clone();
+    {
+        let data = weighted.as_mut_slice();
         for j in 0..ncols {
-            for k in 0..ncols {
-                meat[(j, k)] += weight * x_mat[(i, j)] * x_mat[(i, k)];
+            let col = &mut data[j * n..j * n + n];
+            for i in 0..n {
+                col[i] *= sqrt_weight[i];
             }
         }
     }
+    let meat = weighted.transpose() * &weighted;
 
     let scale = if covariance == OlsCovariance::Hc1 {
         n as f64 / df_resid as f64
