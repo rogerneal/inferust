@@ -2,6 +2,38 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.9.1] - 2026-12-05
+
+### Fixed
+
+- **OLS and GLM performance at large n** - `OLS`'s leverage/HC-covariance
+  loops and the shared IRLS normal-equations accumulation (used by every
+  `Logistic`/`Poisson`/`Gamma`/`InverseGaussian`/`Probit`/`NegativeBinomial`
+  fit iteration) walked the column-major design matrix in row-major order,
+  causing a cache miss on nearly every element access at large `n`.
+  Reorganized both to iterate over the small coefficient-pair dimension
+  outer and rows inner over contiguous column slices, exploiting symmetry
+  to halve the work. Also stopped recomputing a full SVD of the n-row
+  design matrix just to report OLS's condition number - it is now derived
+  from the already-computed Cholesky factor - and removed a redundant full
+  copy of the design matrix when there are no per-observation weights.
+  Benchmarked against statsmodels at `n = 100,000`: OLS and Poisson GLM,
+  which previously lost to statsmodels at that scale, are now 1.2-1.8x
+  faster, with no change to any parity test's expected values.
+- **Multinomial logit Hessian** - `discrete::MultinomialLogit`'s per-Newton-
+  iteration Hessian had the same O(n * classes^2 * features^2) cache-hostile
+  access pattern; it's now computed block-by-block via a scaled copy of the
+  design matrix plus one GEMM per class pair, exploiting the Hessian's block
+  symmetry to halve the work.
+
+### Added
+
+- **Python bindings (early slice)** - a `pyo3`/`maturin`-based `python/`
+  package exposing `Ols`, `Logistic`, and `Poisson` to Python, built and
+  verified end to end (including error propagation) against the crate's
+  existing models. Not yet published to PyPI; more models will be added
+  incrementally following the same pattern.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

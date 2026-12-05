@@ -1,4 +1,7 @@
 /target
+python/target
+python/.cargo-home
+python/Cargo.lock
 Cargo.lock
 **/*.rs.bk
 .DS_Store

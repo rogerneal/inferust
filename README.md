@@ -9,6 +9,8 @@ Fit statistical models in Rust and get a full summary: coefficients, standard er
 
 inferust is a statsmodels-style library. You can run OLS and other regressions, GLMs, time series, survival models, and hypothesis tests without leaving Rust.
 
+An early slice (OLS, logistic and Poisson regression) is also usable directly from **Python** — see [Installation → Python](#python) below.
+
 ---
 
 ## Features
@@ -56,8 +58,29 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-inferust = "0.8"
+inferust = "0.9"
 ```
+
+### Python
+
+An early slice of the crate (`Ols`, `Logistic`, `Poisson`) is available to
+Python via [PyO3](https://pyo3.rs)/[maturin](https://www.maturin.rs/) in
+[`python/`](python/). It's not yet published to PyPI; build it locally with:
+
+```bash
+cd python
+pip install maturin   # or: uv pip install maturin
+maturin develop
+```
+
+```python
+import inferust
+
+result = inferust.Ols().fit(x, y)
+print(result.summary())
+```
+
+More models will be added to the Python surface following the same pattern.
 
 ---
 
