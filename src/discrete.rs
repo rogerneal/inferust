@@ -647,26 +647,7 @@ impl MultinomialLogit {
             }
 
             // Hessian (negative of expected Fisher information)
-            let mut hess = DMatrix::zeros(total_params, total_params);
-            for i in 0..n {
-                for k1 in 0..km1 {
-                    for k2 in 0..km1 {
-                        let pk1 = probs[i][k1 + 1];
-                        let pk2 = probs[i][k2 + 1];
-                        let h = if k1 == k2 {
-                            -pk1 * (1.0 - pk1)
-                        } else {
-                            pk1 * pk2
-                        };
-                        for j1 in 0..q {
-                            for j2 in 0..q {
-                                hess[(k1 * q + j1, k2 * q + j2)] +=
-                                    h * x_mat[(i, j1)] * x_mat[(i, j2)];
-                            }
-                        }
-                    }
-                }
-            }
+            let hess = multinomial_hessian(&x_mat, &probs, q, km1);
 
             let delta = hess
                 .lu()
@@ -685,26 +666,7 @@ impl MultinomialLogit {
 
         // Standard errors from inverse Hessian
         let probs_fe = softmax_probs(&x_mat, &theta, n, q, km1);
-        let mut hess_f: DMatrix<f64> = DMatrix::zeros(total_params, total_params);
-        for i in 0..n {
-            for k1 in 0..km1 {
-                for k2 in 0..km1 {
-                    let pk1 = probs_fe[i][k1 + 1];
-                    let pk2 = probs_fe[i][k2 + 1];
-                    let h = if k1 == k2 {
-                        -pk1 * (1.0 - pk1)
-                    } else {
-                        pk1 * pk2
-                    };
-                    for j1 in 0..q {
-                        for j2 in 0..q {
-                            hess_f[(k1 * q + j1, k2 * q + j2)] +=
-                                h * x_mat[(i, j1)] * x_mat[(i, j2)];
-                        }
-                    }
-                }
-            }
-        }
+        let hess_f = multinomial_hessian(&x_mat, &probs_fe, q, km1);
         let cov = (-hess_f)
             .try_inverse()
             .ok_or(InferustError::SingularMatrix)?;
@@ -816,6 +778,65 @@ fn softmax_probs(
             exp.iter().map(|&e| e / sum_exp).collect()
         })
         .collect()
+}
+
+/// Multinomial logit Hessian, block by (k1, k2) class pair: each block is
+/// `X' diag(weight_{k1,k2}) X`. Computed via a per-row-scaled copy of `X`
+/// plus one GEMM per block, instead of a hand-rolled `(i, k1, k2, j1, j2)`
+/// loop that walks the column-major design matrix in row-major order
+/// (O(n * km1^2 * q^2) strided scalar accesses) — and exploits the Hessian's
+/// (k1, k2) block symmetry to only compute each pair once.
+fn multinomial_hessian(
+    x_mat: &DMatrix<f64>,
+    probs: &[Vec<f64>],
+    q: usize,
+    km1: usize,
+) -> DMatrix<f64> {
+    let n = x_mat.nrows();
+    let total_params = km1 * q;
+    let mut hess = DMatrix::zeros(total_params, total_params);
+    for k1 in 0..km1 {
+        for k2 in k1..km1 {
+            let weight: Vec<f64> = (0..n)
+                .map(|i| {
+                    let pk1 = probs[i][k1 + 1];
+                    let pk2 = probs[i][k2 + 1];
+                    if k1 == k2 {
+                        -pk1 * (1.0 - pk1)
+                    } else {
+                        pk1 * pk2
+                    }
+                })
+                .collect();
+            let block = weighted_gram(x_mat, &weight);
+            for j1 in 0..q {
+                for j2 in 0..q {
+                    hess[(k1 * q + j1, k2 * q + j2)] = block[(j1, j2)];
+                    if k1 != k2 {
+                        hess[(k2 * q + j2, k1 * q + j1)] = block[(j1, j2)];
+                    }
+                }
+            }
+        }
+    }
+    hess
+}
+
+/// `X' diag(weight) X`, computed by scaling a row-major-contiguous copy of
+/// `X` by `weight` in one O(n * ncols) pass, then letting nalgebra's GEMM
+/// handle the O(n * ncols^2) product.
+fn weighted_gram(x_mat: &DMatrix<f64>, weight: &[f64]) -> DMatrix<f64> {
+    let n = x_mat.nrows();
+    let ncols = x_mat.ncols();
+    let mut scaled = x_mat.clone();
+    let data = scaled.as_mut_slice();
+    for j in 0..ncols {
+        let col = &mut data[j * n..j * n + n];
+        for (i, value) in col.iter_mut().enumerate() {
+            *value *= weight[i];
+        }
+    }
+    x_mat.transpose() * &scaled
 }
 
 // ─── Ordered Logit (Proportional Odds) ───────────────────────────────────────

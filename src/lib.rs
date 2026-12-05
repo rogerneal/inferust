@@ -3,6 +3,11 @@
 //! Fit statistical models in Rust and get a full summary: coefficients,
 //! standard errors, p-values, and fit statistics. Inspired by Python statsmodels.
 //!
+//! An early slice of the crate (OLS, logistic and Poisson regression) is also
+//! usable directly from Python — see [`python/`](https://github.com/rogerneal/inferust/tree/master/python)
+//! for the `pyo3`/`maturin`-based bindings, installable with `pip` or `uv`
+//! once built.
+//!
 //! ## Modules
 //!
 //! | Module | Contents |

@@ -20,6 +20,11 @@ All notable changes to `inferust` are documented here. This project follows sema
   Benchmarked against statsmodels at `n = 100,000`: OLS and Poisson GLM,
   which previously lost to statsmodels at that scale, are now 1.2-1.8x
   faster, with no change to any parity test's expected values.
+- **Multinomial logit Hessian** - `discrete::MultinomialLogit`'s per-Newton-
+  iteration Hessian had the same O(n * classes^2 * features^2) cache-hostile
+  access pattern; it's now computed block-by-block via a scaled copy of the
+  design matrix plus one GEMM per class pair, exploiting the Hessian's block
+  symmetry to halve the work.
 
 ### Added
 

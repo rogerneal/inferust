@@ -1051,7 +1051,9 @@ fn coefficient_covariance(
         .map(|i| {
             let denom = (1.0 - leverage[i]).max(f64::EPSILON);
             let weight = match covariance {
-                OlsCovariance::Nonrobust | OlsCovariance::Hac { .. } | OlsCovariance::Cluster { .. } => {
+                OlsCovariance::Nonrobust
+                | OlsCovariance::Hac { .. }
+                | OlsCovariance::Cluster { .. } => {
                     unreachable!()
                 }
                 OlsCovariance::Hc0 | OlsCovariance::Hc1 => residuals[i].powi(2),

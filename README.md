@@ -9,6 +9,8 @@ Fit statistical models in Rust and get a full summary: coefficients, standard er
 
 inferust is a statsmodels-style library. You can run OLS and other regressions, GLMs, time series, survival models, and hypothesis tests without leaving Rust.
 
+An early slice (OLS, logistic and Poisson regression) is also usable directly from **Python** — see [Installation → Python](#python) below.
+
 ---
 
 ## Features
