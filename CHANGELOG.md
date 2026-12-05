@@ -2,16 +2,21 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
-## Python package [0.4.0] - 2026-12-05
+## Python package [0.2.0] - 2026-12-05
 
 ### Added
 
-- **Time series, panel, and formula bindings** - the `pyo3`/`maturin`-based
-  `python/` package now also exposes `Arima` (CSS or exact MLE, with
-  `.forecast`), `Var` (with `.forecast`), `PanelOls` (entity/time/two-way
-  fixed effects), and a formula-based `DataFrame` (`.ols(formula)` and
-  `.glm(formula, family=...)`, R-style syntax e.g. `"y ~ x1 + C(group)"`) -
-  19 models total, up from 15.
+- **Expanded Python bindings** - the `pyo3`/`maturin`-based `python/`
+  package now exposes 19 models, up from 3 (`Ols`, `Logistic`, `Poisson`):
+  adds `Wls`, `Probit`, `Gamma`, `InverseGaussian`, `NegativeBinomial`,
+  `MultinomialLogit`, `OrderedLogit`, `ZeroInflatedPoisson`, `KaplanMeier`,
+  `CoxPh`, `MixedLinear` (random-intercept LMM via `fit_random_intercept`),
+  `Gee` (population-averaged GEE with `family="binomial"|"poisson"` and
+  `working_correlation="independence"|"exchangeable"|"ar1"`), `Arima` (CSS
+  or exact MLE, with `.forecast`), `Var` (with `.forecast`), and `PanelOls`
+  (entity/time/two-way fixed effects), plus a formula-based `DataFrame`
+  (`.ols(formula)` and `.glm(formula, family=...)`, R-style syntax e.g.
+  `"y ~ x1 + C(group)"`). All built and verified end to end.
 - **Type stubs** - `python/inferust.pyi` and a `py.typed` marker, picked up
   automatically by maturin so the built wheel ships as a typed `inferust`
   package (IDE/mypy support).
@@ -23,31 +28,8 @@ All notable changes to `inferust` are documented here. This project follows sema
   PyPI through trusted publishing (OIDC) on a `python-v*.*.*` tag. Requires
   a one-time trusted-publisher setup on pypi.org before it can publish.
 
-## Python package [0.3.0] - 2026-12-05
-
-### Added
-
-- **Survival, mixed, and GEE bindings** - the `pyo3`/`maturin`-based
-  `python/` package now also exposes `KaplanMeier`, `CoxPh`, `MixedLinear`
-  (random-intercept LMM via `fit_random_intercept`), and `Gee`
-  (population-averaged GEE with `family="binomial"|"poisson"` and
-  `working_correlation="independence"|"exchangeable"|"ar1"`) - 15 models
-  total, up from 11. All built and verified end to end. Still Rust-only on
-  the Python surface: time series (ARIMA/VAR/VARMAX) and panel
-  fixed-effects.
-
-## Python package [0.2.0] - 2026-12-05
-
-### Added
-
-- **Expanded Python bindings** - the `pyo3`/`maturin`-based `python/` package
-  now also exposes `Wls`, `Probit`, `Gamma`, `InverseGaussian`,
-  `NegativeBinomial`, `MultinomialLogit`, `OrderedLogit`, and
-  `ZeroInflatedPoisson`, in addition to the existing `Ols`, `Logistic`, and
-  `Poisson` - 11 models total, up from 3. All built and verified end to end
-  against the crate's existing models. This is a version bump of the
-  separately-versioned `inferust` PyPI package only; the Rust crate's public
-  API is unchanged.
+  This is a version bump of the separately-versioned `inferust` PyPI
+  package only; the Rust crate's public API is unchanged.
 
 ## [0.9.1] - 2026-12-05
 
