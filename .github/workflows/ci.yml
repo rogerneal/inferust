@@ -111,7 +111,7 @@ jobs:
 
       - name: Build and install the wheel
         working-directory: python
-        run: maturin build --release && pip install target/wheels/*.whl --force-reinstall
+        run: rm -rf target/wheels && maturin build --release && pip install target/wheels/*.whl --force-reinstall
 
       - name: Run Python binding tests
         working-directory: python
