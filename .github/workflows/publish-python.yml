@@ -36,30 +36,41 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v5
+        id: setup-python
         with:
           python-version: "3.11"
+
+      - name: Pick the interpreter to build against
+        # On Linux the build runs inside maturin-action's manylinux container,
+        # which doesn't see the host's setup-python install, but that image
+        # exposes each bundled CPython as pythonX.Y on PATH, so name the
+        # version directly. On macOS/Windows the build runs on the host
+        # runner itself, so point at the exact interpreter setup-python just
+        # installed; `--find-interpreter` was tried instead but on a Windows
+        # runner it picked up an unrelated pre-release Python 3.15 that PyO3
+        # doesn't support yet.
+        id: interpreter
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            echo "args=--interpreter python3.11" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--interpreter ${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
           working-directory: python
           target: ${{ matrix.os == 'macos-latest' && 'universal2-apple-darwin' || '' }}
-          # --find-interpreter builds one wheel per Python found (the
-          # manylinux container's own bundled set on Linux; whatever's on
-          # PATH on macOS/Windows), since without it maturin-action's
-          # manylinux image defaults to a single bundled cp39 that doesn't
-          # necessarily match the interpreter used to smoke-test below.
-          args: --release --out dist --find-interpreter
+          args: --release --out dist ${{ steps.interpreter.outputs.args }}
           manylinux: auto
 
       - name: Install and smoke-test the wheel
         shell: bash
         run: |
           pip install pytest
-          # --find-links (not a glob of all *.whl) lets pip pick the one
-          # wheel, among however many --find-interpreter produced, that
-          # actually matches this interpreter's ABI/platform tag.
-          pip install inferust --no-index --find-links python/dist --force-reinstall
+          pip install python/dist/*.whl --force-reinstall
           pytest python/tests/ -v
 
       - name: Upload wheel artifact
