@@ -30,6 +30,23 @@ random effects / Hausman specification testing. Ships with type stubs
 (`.pyi`) for IDE/mypy support. More models will be added over time
 following the same pattern.
 
+## Testing and correctness
+
+The Rust crate has a mature parity harness checking its output against real
+`statsmodels`/`scipy`/`linearmodels` runs on fixed fixtures (see
+[`../docs/parity.md`](../docs/parity.md)). `tests/test_parity.py` in this
+package reuses those same fixtures to verify the *Python bindings themselves*
+reproduce the same values, at the same tolerances, as the Rust test for each
+estimator - not just that they run and return finite output.
+
+Two fixtures can't be exercised from Python yet, because the underlying
+binding doesn't exist: `forecast_ci` (no Python binding for
+`sarima_forecast_standard_errors` / `VarResult::forecast_with_ci`) and
+`holt_winters` (`ExponentialSmoothing` has no `initial_level`/`initial_trend`/
+`initial_seasonal` setters, and there is no `SimpleExpSmoothing` binding).
+Everything else the Rust parity suite covers is also parity-tested from
+Python.
+
 ```python
 import inferust
 
