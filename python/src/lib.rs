@@ -1081,6 +1081,16 @@ struct MultinomialLogitResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::discrete::MultinomialLogitResult,
+}
+
+#[pymethods]
+impl MultinomialLogitResult {
+    /// Predicted class probabilities for each row of `x`: a list of length
+    /// n, each element a list of length K (number of classes).
+    fn predict_proba(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<Vec<f64>>> {
+        self.inner.predict_proba(&x).map_err(to_py_err)
+    }
 }
 
 /// Multinomial logit (softmax) classifier for an unordered categorical outcome.
@@ -1110,16 +1120,7 @@ impl MultinomialLogit {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(MultinomialLogitResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            log_likelihood: result.log_likelihood,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(multinomial_result_from_rust(result))
     }
 }
 
@@ -1146,6 +1147,16 @@ struct OrderedLogitResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::discrete::OrderedLogitResult,
+}
+
+#[pymethods]
+impl OrderedLogitResult {
+    /// Predicted class probabilities for each row of `x`: a list of length
+    /// n, each element a list of length K (number of ordered classes).
+    fn predict_proba(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<Vec<f64>>> {
+        self.inner.predict_proba(&x).map_err(to_py_err)
+    }
 }
 
 /// Proportional-odds ordered logit for an ordered categorical outcome.
@@ -1174,18 +1185,7 @@ impl OrderedLogit {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(OrderedLogitResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            cutpoints: result.cutpoints.clone(),
-            cutpoint_std_errors: result.cutpoint_std_errors.clone(),
-            log_likelihood: result.log_likelihood,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(ordered_logit_result_from_rust(result))
     }
 }
 
@@ -1301,6 +1301,21 @@ struct KaplanMeierResult {
     median_survival: Option<f64>,
 }
 
+#[pymethods]
+impl KaplanMeierResult {
+    /// S(t): interpolated survival probability at time `t`.
+    fn survival_at(&self, t: f64) -> f64 {
+        let mut s = 1.0;
+        for step in &self.curve {
+            if step.time > t {
+                break;
+            }
+            s = step.survival;
+        }
+        s
+    }
+}
+
 /// Kaplan-Meier survival curve estimator.
 ///
 /// >>> import inferust
@@ -1338,6 +1353,34 @@ impl KaplanMeier {
             median_survival: result.median_survival,
         })
     }
+}
+
+/// Result of the two-sample log-rank test.
+#[pyclass(module = "inferust")]
+struct LogRankResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+}
+
+/// Log-rank test comparing two groups' survival curves.
+///
+/// >>> import inferust
+/// >>> result = inferust.log_rank_test(times1, events1, times2, events2)
+#[pyfunction]
+fn log_rank_test(
+    times1: Vec<f64>,
+    events1: Vec<usize>,
+    times2: Vec<f64>,
+    events2: Vec<usize>,
+) -> PyResult<LogRankResult> {
+    let result = ::inferust::survival::log_rank_test(&times1, &events1, &times2, &events2)
+        .map_err(to_py_err)?;
+    Ok(LogRankResult {
+        statistic: result.statistic,
+        p_value: result.p_value,
+    })
 }
 
 /// Result of fitting a [`CoxPh`] model.
@@ -2074,6 +2117,7 @@ fn multinomial_result_from_rust(
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -2091,6 +2135,7 @@ fn ordered_logit_result_from_rust(
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -5154,6 +5199,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ZeroInflatedPoissonResult>()?;
     m.add_class::<KaplanMeier>()?;
     m.add_class::<KaplanMeierResult>()?;
+    m.add_class::<LogRankResult>()?;
+    m.add_function(wrap_pyfunction!(log_rank_test, m)?)?;
     m.add_class::<KmStep>()?;
     m.add_class::<CoxPh>()?;
     m.add_class::<CoxPhResult>()?;

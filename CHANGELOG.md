@@ -2,6 +2,22 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.12.0] - 2026-12-06
+
+### Added
+
+- **`MultinomialLogitResult.predict_proba` / `OrderedLogitResult.predict_proba`**
+  - per-class predicted probabilities, newly bound from the Rust results'
+  existing `predict_proba` methods.
+- **`KaplanMeierResult.survival_at(t)`** - interpolated survival
+  probability at an arbitrary time `t`.
+- **`log_rank_test(times1, events1, times2, events2)`** - two-sample
+  log-rank test comparing survival curves, returning a new `LogRankResult`
+  (`statistic`, `p_value`).
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.11.0] - 2026-12-06
 
 ### Added

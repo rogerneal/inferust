@@ -595,3 +595,32 @@ def test_post_estimation_predict_and_confidence_intervals():
     df.add_column("x1", x1)
     glm_result = df.glm("y ~ x1", family="poisson")
     assert _all_finite(glm_result.predict([[0.0]]))
+
+
+def test_multinomial_ordered_logit_predict_proba_and_survival_extras():
+    import random
+
+    random.seed(5)
+    n = 60
+    x1 = [random.gauss(0, 1) for _ in range(n)]
+    labels = [int((v + 3) % 3) for v in x1]
+
+    multi_result = inferust.MultinomialLogit().fit([[v] for v in x1], labels)
+    probs = multi_result.predict_proba([[0.0]])
+    assert abs(sum(probs[0]) - 1.0) < 1e-6
+
+    ordered_result = inferust.OrderedLogit().fit([[v] for v in x1], labels)
+    probs = ordered_result.predict_proba([[0.0]])
+    assert abs(sum(probs[0]) - 1.0) < 1e-6
+
+    times1 = [random.uniform(1, 10) for _ in range(n)]
+    events1 = [random.choice([0, 1]) for _ in range(n)]
+    km = inferust.KaplanMeier().fit(times1, events1)
+    s = km.survival_at(5.0)
+    assert 0.0 <= s <= 1.0
+
+    times2 = [random.uniform(1, 12) for _ in range(n)]
+    events2 = [random.choice([0, 1]) for _ in range(n)]
+    lr = inferust.log_rank_test(times1, events1, times2, events2)
+    assert math.isfinite(lr.statistic)
+    assert 0.0 <= lr.p_value <= 1.0

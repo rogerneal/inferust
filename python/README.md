@@ -72,7 +72,9 @@ result = inferust.ZeroInflatedPoisson().fit(x, count_y, inflation_x)
 
 # Survival analysis
 km = inferust.KaplanMeier().fit(times, event_indicators)
+print(km.survival_at(5.0))
 cox = inferust.CoxPh().fit(times, event_indicators, x)
+lr = inferust.log_rank_test(times_a, events_a, times_b, events_b)
 
 # Random-intercept mixed linear model
 result = inferust.MixedLinear().fit_random_intercept(x, y, groups)

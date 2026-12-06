@@ -274,6 +274,7 @@ class MultinomialLogitResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[list[float]]: ...
 
 class MultinomialLogit:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -290,6 +291,7 @@ class OrderedLogitResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[list[float]]: ...
 
 class OrderedLogit:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -330,10 +332,22 @@ class KaplanMeierResult:
     n_events: int
     rmst: float
     median_survival: Optional[float]
+    def survival_at(self, t: float) -> float: ...
 
 class KaplanMeier:
     def __init__(self) -> None: ...
     def fit(self, times: list[float], events: list[int]) -> KaplanMeierResult: ...
+
+class LogRankResult:
+    statistic: float
+    p_value: float
+
+def log_rank_test(
+    times1: list[float],
+    events1: list[int],
+    times2: list[float],
+    events2: list[int],
+) -> LogRankResult: ...
 
 class CoxPhResult:
     coefficients: list[float]
