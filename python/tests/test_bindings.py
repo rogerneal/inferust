@@ -358,3 +358,29 @@ def test_imputation_treatment_evaluation_robust_correlation_descriptive_smoothin
     assert len(decomp.seasonal) == 48
     stl_result = inferust.Stl(period=12).fit(y_sd)
     assert len(stl_result.trend) == 48
+
+
+def test_power_proportion_and_plotting():
+    assert 0.0 < inferust.TTestPower().power(effect_size=0.5, nobs=40, alpha=0.05) < 1.0
+    assert inferust.TTestPower().solve_nobs(effect_size=0.5, power=0.8, alpha=0.05) > 2.0
+    assert 0.0 < inferust.TTestIndPower().power(effect_size=0.5, nobs1=40, alpha=0.05) < 1.0
+    assert 0.0 < inferust.NormalIndPower().power(effect_size=0.3, nobs1=100, alpha=0.05) < 1.0
+    assert (
+        0.0
+        < inferust.FTestAnovaPower().power(effect_size=0.25, nobs=90, alpha=0.05, k_groups=3)
+        < 1.0
+    )
+
+    z = inferust.proportions_ztest([62], [100], value=0.5)
+    assert z.p_value < 0.05
+    lo, hi = inferust.proportion_confint(62, 100, 0.05, method="wilson")
+    assert lo > 0.5 and hi < 0.75
+    assert math.isfinite(inferust.proportion_effectsize(0.5, 0.3))
+
+    assert inferust.line_plot_svg([1.0, 1.8, 1.4, 2.2, 2.7]).startswith("<svg")
+    opts = inferust.PlotOptions(title="My Plot")
+    assert inferust.scatter_plot_svg(
+        [1.0, 2.0, 3.0], [2.0, 4.0, 6.0], options=opts
+    ).startswith("<svg")
+    assert inferust.residual_plot_svg([1.0, 2.0, 3.0], [0.1, -0.2, 0.05]).startswith("<svg")
+    assert inferust.acf_plot_svg([1.0, 0.5, 0.2, 0.1]).startswith("<svg")

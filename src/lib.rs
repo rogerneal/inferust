@@ -8,11 +8,12 @@
 //! ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee, Arima, Sarima,
 //! Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 //! RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore,
-//! MiceImputer, and PanelOls, plus a formula-based `DataFrame`, hypothesis
-//! tests, contingency tables, regression diagnostics, MANOVA, PCA,
-//! seasonal decomposition, evaluation metrics, correlation, descriptive
-//! statistics, and imputation) is also usable directly from Python via
-//! `pip install
+//! MiceImputer, TTestPower, TTestIndPower, NormalIndPower,
+//! FTestAnovaPower, and PanelOls, plus a formula-based `DataFrame`,
+//! hypothesis tests, contingency tables, regression diagnostics, MANOVA,
+//! PCA, seasonal decomposition, evaluation metrics, correlation,
+//! descriptive statistics, imputation, proportion inference, and SVG
+//! plotting) is also usable directly from Python via `pip install
 //! inferust` / `uv pip install inferust`; see
 //! [`python/`](https://github.com/rogerneal/inferust/tree/master/python) for
 //! the `pyo3`/`maturin`-based bindings and build-from-source instructions.

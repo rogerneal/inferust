@@ -3593,6 +3593,350 @@ impl Stl {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// Power analysis
+// ═══════════════════════════════════════════════════════════════════════
+
+fn alternative_from_str(s: &str) -> PyResult<::inferust::power::Alternative> {
+    match s {
+        "two-sided" => Ok(::inferust::power::Alternative::TwoSided),
+        "larger" => Ok(::inferust::power::Alternative::Larger),
+        "smaller" => Ok(::inferust::power::Alternative::Smaller),
+        other => Err(to_py_err(format!(
+            "unknown alternative '{other}' (expected 'two-sided', 'larger', or 'smaller')"
+        ))),
+    }
+}
+
+/// Power calculations for the one-sample (or paired) t-test.
+///
+/// >>> import inferust
+/// >>> inferust.TTestPower().power(effect_size=0.5, nobs=20, alpha=0.05)
+#[pyclass(module = "inferust")]
+struct TTestPower;
+
+#[pymethods]
+impl TTestPower {
+    #[new]
+    fn new() -> Self {
+        TTestPower
+    }
+
+    #[pyo3(signature = (effect_size, nobs, alpha, alternative="two-sided"))]
+    fn power(&self, effect_size: f64, nobs: f64, alpha: f64, alternative: &str) -> PyResult<f64> {
+        ::inferust::power::TTestPower::new()
+            .power(effect_size, nobs, alpha, alternative_from_str(alternative)?)
+            .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (effect_size, power, alpha, alternative="two-sided"))]
+    fn solve_nobs(&self, effect_size: f64, power: f64, alpha: f64, alternative: &str) -> PyResult<f64> {
+        ::inferust::power::TTestPower::new()
+            .solve_nobs(effect_size, power, alpha, alternative_from_str(alternative)?)
+            .map_err(to_py_err)
+    }
+}
+
+/// Power calculations for the two-independent-sample t-test.
+#[pyclass(module = "inferust")]
+struct TTestIndPower;
+
+#[pymethods]
+impl TTestIndPower {
+    #[new]
+    fn new() -> Self {
+        TTestIndPower
+    }
+
+    #[pyo3(signature = (effect_size, nobs1, alpha, ratio=1.0, alternative="two-sided"))]
+    fn power(
+        &self,
+        effect_size: f64,
+        nobs1: f64,
+        alpha: f64,
+        ratio: f64,
+        alternative: &str,
+    ) -> PyResult<f64> {
+        ::inferust::power::TTestIndPower::new()
+            .power(effect_size, nobs1, alpha, ratio, alternative_from_str(alternative)?)
+            .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (effect_size, power, alpha, ratio=1.0, alternative="two-sided"))]
+    fn solve_nobs(
+        &self,
+        effect_size: f64,
+        power: f64,
+        alpha: f64,
+        ratio: f64,
+        alternative: &str,
+    ) -> PyResult<f64> {
+        ::inferust::power::TTestIndPower::new()
+            .solve_nobs(effect_size, power, alpha, ratio, alternative_from_str(alternative)?)
+            .map_err(to_py_err)
+    }
+}
+
+/// Power calculations for the two-sample z-test (e.g. for proportions via
+/// `proportion_effectsize`).
+#[pyclass(module = "inferust")]
+struct NormalIndPower;
+
+#[pymethods]
+impl NormalIndPower {
+    #[new]
+    fn new() -> Self {
+        NormalIndPower
+    }
+
+    #[pyo3(signature = (effect_size, nobs1, alpha, ratio=1.0, alternative="two-sided"))]
+    fn power(
+        &self,
+        effect_size: f64,
+        nobs1: f64,
+        alpha: f64,
+        ratio: f64,
+        alternative: &str,
+    ) -> PyResult<f64> {
+        ::inferust::power::NormalIndPower::new()
+            .power(effect_size, nobs1, alpha, ratio, alternative_from_str(alternative)?)
+            .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (effect_size, power, alpha, ratio=1.0, alternative="two-sided"))]
+    fn solve_nobs(
+        &self,
+        effect_size: f64,
+        power: f64,
+        alpha: f64,
+        ratio: f64,
+        alternative: &str,
+    ) -> PyResult<f64> {
+        ::inferust::power::NormalIndPower::new()
+            .solve_nobs(effect_size, power, alpha, ratio, alternative_from_str(alternative)?)
+            .map_err(to_py_err)
+    }
+}
+
+/// Power calculations for the one-way ANOVA F-test.
+#[pyclass(module = "inferust")]
+struct FTestAnovaPower;
+
+#[pymethods]
+impl FTestAnovaPower {
+    #[new]
+    fn new() -> Self {
+        FTestAnovaPower
+    }
+
+    fn power(&self, effect_size: f64, nobs: f64, alpha: f64, k_groups: f64) -> PyResult<f64> {
+        ::inferust::power::FTestAnovaPower::new()
+            .power(effect_size, nobs, alpha, k_groups)
+            .map_err(to_py_err)
+    }
+
+    fn solve_nobs(&self, effect_size: f64, power: f64, alpha: f64, k_groups: f64) -> PyResult<f64> {
+        ::inferust::power::FTestAnovaPower::new()
+            .solve_nobs(effect_size, power, alpha, k_groups)
+            .map_err(to_py_err)
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Proportion inference
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct ProportionsZTestResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    proportions: Vec<f64>,
+}
+
+/// z-test for one or two proportions.
+///
+/// One sample: pass one `(count, nobs)` pair and `value = p0`. Two samples:
+/// pass two pairs; `value` defaults to 0.
+#[pyfunction]
+#[pyo3(signature = (counts, nobs, value=None, alternative="two-sided"))]
+fn proportions_ztest(
+    counts: Vec<u64>,
+    nobs: Vec<u64>,
+    value: Option<f64>,
+    alternative: &str,
+) -> PyResult<ProportionsZTestResult> {
+    ::inferust::proportion::proportions_ztest(&counts, &nobs, value, alternative_from_str(alternative)?)
+        .map(|r| ProportionsZTestResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            proportions: r.proportions,
+        })
+        .map_err(to_py_err)
+}
+
+fn confint_method_from_str(s: &str) -> PyResult<::inferust::proportion::ConfintMethod> {
+    match s {
+        "normal" => Ok(::inferust::proportion::ConfintMethod::Normal),
+        "wilson" => Ok(::inferust::proportion::ConfintMethod::Wilson),
+        "beta" => Ok(::inferust::proportion::ConfintMethod::ClopperPearson),
+        "agresti_coull" => Ok(::inferust::proportion::ConfintMethod::AgrestiCoull),
+        "jeffreys" => Ok(::inferust::proportion::ConfintMethod::Jeffreys),
+        other => Err(to_py_err(format!(
+            "unknown confint method '{other}' (expected 'normal', 'wilson', 'beta', 'agresti_coull', or 'jeffreys')"
+        ))),
+    }
+}
+
+/// Confidence interval for a binomial proportion. Returns `(lower, upper)`.
+///
+/// `method` is one of `"normal"`, `"wilson"`, `"beta"` (Clopper-Pearson),
+/// `"agresti_coull"`, or `"jeffreys"`.
+#[pyfunction]
+#[pyo3(signature = (count, nobs, alpha, method="normal"))]
+fn proportion_confint(count: u64, nobs: u64, alpha: f64, method: &str) -> PyResult<(f64, f64)> {
+    ::inferust::proportion::proportion_confint(count, nobs, alpha, confint_method_from_str(method)?)
+        .map_err(to_py_err)
+}
+
+/// Cohen's h effect size for two proportions.
+#[pyfunction]
+fn proportion_effectsize(prop1: f64, prop2: f64) -> PyResult<f64> {
+    ::inferust::proportion::proportion_effectsize(prop1, prop2).map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// SVG plotting
+// ═══════════════════════════════════════════════════════════════════════
+
+fn plot_options_from_rust(
+    width: usize,
+    height: usize,
+    title: String,
+    x_label: String,
+    y_label: String,
+    color: String,
+    background: String,
+) -> ::inferust::graphics::PlotOptions {
+    ::inferust::graphics::PlotOptions {
+        width,
+        height,
+        title,
+        x_label,
+        y_label,
+        color,
+        background,
+    }
+}
+
+/// Options shared by the SVG plot functions.
+#[pyclass(module = "inferust")]
+#[derive(Clone)]
+struct PlotOptions {
+    #[pyo3(get, set)]
+    width: usize,
+    #[pyo3(get, set)]
+    height: usize,
+    #[pyo3(get, set)]
+    title: String,
+    #[pyo3(get, set)]
+    x_label: String,
+    #[pyo3(get, set)]
+    y_label: String,
+    #[pyo3(get, set)]
+    color: String,
+    #[pyo3(get, set)]
+    background: String,
+}
+
+#[pymethods]
+impl PlotOptions {
+    #[new]
+    #[pyo3(signature = (
+        width=720, height=420, title="".to_string(), x_label="".to_string(),
+        y_label="".to_string(), color="#2563eb".to_string(), background="#ffffff".to_string()
+    ))]
+    fn new(
+        width: usize,
+        height: usize,
+        title: String,
+        x_label: String,
+        y_label: String,
+        color: String,
+        background: String,
+    ) -> Self {
+        PlotOptions {
+            width,
+            height,
+            title,
+            x_label,
+            y_label,
+            color,
+            background,
+        }
+    }
+}
+
+impl PlotOptions {
+    fn to_rust(&self) -> ::inferust::graphics::PlotOptions {
+        plot_options_from_rust(
+            self.width,
+            self.height,
+            self.title.clone(),
+            self.x_label.clone(),
+            self.y_label.clone(),
+            self.color.clone(),
+            self.background.clone(),
+        )
+    }
+}
+
+/// Render a line plot (SVG string) for values observed at integer positions.
+#[pyfunction]
+#[pyo3(signature = (y, options=None))]
+fn line_plot_svg(y: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> {
+    let opts = options.unwrap_or_else(|| PlotOptions::new(
+        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
+    ));
+    ::inferust::graphics::line_plot_svg(&y, opts.to_rust()).map_err(to_py_err)
+}
+
+/// Render an x/y scatter plot (SVG string).
+#[pyfunction]
+#[pyo3(signature = (x, y, options=None))]
+fn scatter_plot_svg(x: Vec<f64>, y: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> {
+    let opts = options.unwrap_or_else(|| PlotOptions::new(
+        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
+    ));
+    ::inferust::graphics::scatter_plot_svg(&x, &y, opts.to_rust()).map_err(to_py_err)
+}
+
+/// Render residuals against fitted values (SVG string), with a zero line.
+#[pyfunction]
+#[pyo3(signature = (fitted, residuals, options=None))]
+fn residual_plot_svg(
+    fitted: Vec<f64>,
+    residuals: Vec<f64>,
+    options: Option<PlotOptions>,
+) -> PyResult<String> {
+    let opts = options.unwrap_or_else(|| PlotOptions::new(
+        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
+    ));
+    ::inferust::graphics::residual_plot_svg(&fitted, &residuals, opts.to_rust()).map_err(to_py_err)
+}
+
+/// Render an autocorrelation bar chart (SVG string) for ACF values.
+#[pyfunction]
+#[pyo3(signature = (acf, options=None))]
+fn acf_plot_svg(acf: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> {
+    let opts = options.unwrap_or_else(|| PlotOptions::new(
+        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
+    ));
+    ::inferust::graphics::acf_plot_svg(&acf, opts.to_rust()).map_err(to_py_err)
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -3723,5 +4067,18 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(seasonal_decompose, m)?)?;
     m.add_class::<StlResult>()?;
     m.add_class::<Stl>()?;
+    m.add_class::<TTestPower>()?;
+    m.add_class::<TTestIndPower>()?;
+    m.add_class::<NormalIndPower>()?;
+    m.add_class::<FTestAnovaPower>()?;
+    m.add_class::<ProportionsZTestResult>()?;
+    m.add_function(wrap_pyfunction!(proportions_ztest, m)?)?;
+    m.add_function(wrap_pyfunction!(proportion_confint, m)?)?;
+    m.add_function(wrap_pyfunction!(proportion_effectsize, m)?)?;
+    m.add_class::<PlotOptions>()?;
+    m.add_function(wrap_pyfunction!(line_plot_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(scatter_plot_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(residual_plot_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(acf_plot_svg, m)?)?;
     Ok(())
 }

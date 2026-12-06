@@ -872,3 +872,101 @@ class StlResult:
 class Stl:
     def __init__(self, period: int, robust: bool = False) -> None: ...
     def fit(self, y: list[float]) -> StlResult: ...
+
+class TTestPower:
+    def __init__(self) -> None: ...
+    def power(
+        self, effect_size: float, nobs: float, alpha: float, alternative: str = "two-sided"
+    ) -> float: ...
+    def solve_nobs(
+        self, effect_size: float, power: float, alpha: float, alternative: str = "two-sided"
+    ) -> float: ...
+
+class TTestIndPower:
+    def __init__(self) -> None: ...
+    def power(
+        self,
+        effect_size: float,
+        nobs1: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+    def solve_nobs(
+        self,
+        effect_size: float,
+        power: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+
+class NormalIndPower:
+    def __init__(self) -> None: ...
+    def power(
+        self,
+        effect_size: float,
+        nobs1: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+    def solve_nobs(
+        self,
+        effect_size: float,
+        power: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+
+class FTestAnovaPower:
+    def __init__(self) -> None: ...
+    def power(self, effect_size: float, nobs: float, alpha: float, k_groups: float) -> float: ...
+    def solve_nobs(
+        self, effect_size: float, power: float, alpha: float, k_groups: float
+    ) -> float: ...
+
+class ProportionsZTestResult:
+    statistic: float
+    p_value: float
+    proportions: list[float]
+
+def proportions_ztest(
+    counts: list[int],
+    nobs: list[int],
+    value: Optional[float] = None,
+    alternative: str = "two-sided",
+) -> ProportionsZTestResult: ...
+def proportion_confint(
+    count: int, nobs: int, alpha: float, method: str = "normal"
+) -> tuple[float, float]: ...
+def proportion_effectsize(prop1: float, prop2: float) -> float: ...
+
+class PlotOptions:
+    width: int
+    height: int
+    title: str
+    x_label: str
+    y_label: str
+    color: str
+    background: str
+    def __init__(
+        self,
+        width: int = 720,
+        height: int = 420,
+        title: str = "",
+        x_label: str = "",
+        y_label: str = "",
+        color: str = "#2563eb",
+        background: str = "#ffffff",
+    ) -> None: ...
+
+def line_plot_svg(y: list[float], options: Optional[PlotOptions] = None) -> str: ...
+def scatter_plot_svg(
+    x: list[float], y: list[float], options: Optional[PlotOptions] = None
+) -> str: ...
+def residual_plot_svg(
+    fitted: list[float], residuals: list[float], options: Optional[PlotOptions] = None
+) -> str: ...
+def acf_plot_svg(acf: list[float], options: Optional[PlotOptions] = None) -> str: ...

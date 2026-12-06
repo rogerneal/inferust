@@ -2,6 +2,22 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.6.0] - 2026-12-06
+
+### Added
+
+- **Power analysis** - `TTestPower`, `TTestIndPower`, `NormalIndPower`,
+  and `FTestAnovaPower`, each with `.power(...)` and `.solve_nobs(...)`.
+- **Proportion inference** - `proportions_ztest`, `proportion_confint`
+  (normal/Wald, Wilson, Clopper-Pearson, Agresti-Coull, Jeffreys), and
+  `proportion_effectsize` (Cohen's h).
+- **SVG plotting** - `line_plot_svg`, `scatter_plot_svg`,
+  `residual_plot_svg`, and `acf_plot_svg`, configurable via `PlotOptions`.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.5.0] - 2026-12-06
 
 ### Added
