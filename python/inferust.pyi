@@ -17,12 +17,36 @@ class OlsResult:
     fitted_values: list[float]
     residuals: list[float]
     feature_names: list[str]
+    covariance_matrix: list[list[float]]
     def summary(self) -> str: ...
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
+    def influence(self) -> OlsInfluence: ...
+    def diagnostics(self) -> OlsDiagnostics: ...
+
+class OlsDiagnostics:
+    durbin_watson: float
+    jarque_bera: float
+    jarque_bera_p_value: float
+    skewness: float
+    kurtosis: float
+    condition_number: float
+
+class OlsInfluence:
+    leverage: list[float]
+    studentized_residuals: list[float]
+    cooks_distance: list[float]
+    dffits_internal: list[float]
 
 class Ols:
     def __init__(
         self, add_intercept: bool = True, feature_names: Optional[list[str]] = None
     ) -> None: ...
+    def stable(self) -> None: ...
+    def robust(self) -> None: ...
+    def with_covariance(self, method: str) -> None: ...
+    def hac(self, lags: int) -> None: ...
+    def cluster_robust(self, groups: list[int]) -> None: ...
     def fit(self, x: list[list[float]], y: list[float]) -> OlsResult: ...
 
 class Wls:
@@ -32,6 +56,126 @@ class Wls:
     def fit(
         self, x: list[list[float]], y: list[float], weights: list[float]
     ) -> OlsResult: ...
+
+class RegularizedResult:
+    coefficients: list[float]
+    feature_names: list[str]
+    fitted_values: list[float]
+    residuals: list[float]
+    r_squared: float
+    n: int
+    k: int
+    alpha: float
+    l1_ratio: float
+    n_iter: int
+    converged: bool
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class Ridge:
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        add_intercept: bool = True,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RegularizedResult: ...
+
+class Lasso:
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        add_intercept: bool = True,
+        max_iter: int = 5000,
+        tolerance: float = 1e-10,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RegularizedResult: ...
+
+class ElasticNet:
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        l1_ratio: float = 0.5,
+        add_intercept: bool = True,
+        max_iter: int = 5000,
+        tolerance: float = 1e-10,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RegularizedResult: ...
+
+class RollingOlsResult:
+    coefficients: list[list[float]]
+    std_errors: list[list[float]]
+    r_squared: list[float]
+    mse_resid: list[float]
+    window: int
+    n_windows: int
+    feature_names: list[str]
+    def slopes(self) -> list[float]: ...
+
+class RollingOls:
+    def __init__(
+        self,
+        window: int,
+        add_intercept: bool = True,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RollingOlsResult: ...
+
+class RecursiveOlsResult:
+    coefficients: list[list[float]]
+    recursive_residuals: list[float]
+    cusum: list[float]
+    cusum_boundary: list[float]
+    sigma: float
+    init_obs: int
+    n: int
+    feature_names: list[str]
+    def cusum_reject(self) -> bool: ...
+
+class RecursiveOls:
+    def __init__(
+        self,
+        add_intercept: bool = True,
+        init_obs: Optional[int] = None,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RecursiveOlsResult: ...
+
+class GlsResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    t_statistics: list[float]
+    p_values: list[float]
+    r_squared: float
+    adj_r_squared: float
+    mse_resid: float
+    fitted_values: list[float]
+    residuals: list[float]
+    n: int
+    k: int
+    df_resid: int
+    feature_names: list[str]
+    rho: float
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class Gls:
+    def __init__(
+        self, add_intercept: bool = True, feature_names: Optional[list[str]] = None
+    ) -> None: ...
+    def fit(
+        self, x: list[list[float]], y: list[float], omega: list[float]
+    ) -> GlsResult: ...
+
+class Fgls:
+    def __init__(
+        self,
+        add_intercept: bool = True,
+        max_iter: int = 50,
+        tolerance: float = 1e-8,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> GlsResult: ...
 
 class LogisticResult:
     coefficients: list[float]
@@ -44,6 +188,8 @@ class LogisticResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Logistic:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -60,6 +206,7 @@ class ProbitResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[float]: ...
 
 class Probit:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -77,6 +224,8 @@ class PoissonResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Poisson:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -95,6 +244,8 @@ class GammaResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Gamma:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -113,6 +264,7 @@ class InverseGaussianResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
 
 class InverseGaussian:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -143,6 +295,7 @@ class MultinomialLogitResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[list[float]]: ...
 
 class MultinomialLogit:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -159,6 +312,7 @@ class OrderedLogitResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[list[float]]: ...
 
 class OrderedLogit:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -199,10 +353,22 @@ class KaplanMeierResult:
     n_events: int
     rmst: float
     median_survival: Optional[float]
+    def survival_at(self, t: float) -> float: ...
 
 class KaplanMeier:
     def __init__(self) -> None: ...
     def fit(self, times: list[float], events: list[int]) -> KaplanMeierResult: ...
+
+class LogRankResult:
+    statistic: float
+    p_value: float
+
+def log_rank_test(
+    times1: list[float],
+    events1: list[int],
+    times2: list[float],
+    events2: list[int],
+) -> LogRankResult: ...
 
 class CoxPhResult:
     coefficients: list[float]
@@ -296,13 +462,69 @@ class VarResult:
     def forecast(
         self, history: list[list[float]], steps: int
     ) -> list[list[float]]: ...
+    def impulse_response(self, periods: int) -> list[list[list[float]]]: ...
 
 class Var:
     def __init__(self, lags: int) -> None: ...
     def fit(self, series: list[list[float]]) -> VarResult: ...
 
+def acf(series: list[float], max_lag: int) -> list[float]: ...
+def pacf(
+    series: list[float], max_lag: int, method: str = "yule_walker"
+) -> list[float]: ...
+
+class LjungBoxResult:
+    lag: int
+    statistic: float
+    p_value: float
+
+def ljung_box(series: list[float], max_lag: int) -> list[LjungBoxResult]: ...
+
+class AdfResult:
+    statistic: float
+    p_value: float
+    lags: int
+    n: int
+    critical_values: tuple[float, float, float]
+
+def adf_test(y: list[float], lags: int) -> AdfResult: ...
+
+class KpssResult:
+    statistic: float
+    lags: int
+    n: int
+    critical_values: tuple[float, float, float]
+    trend: bool
+
+def kpss_test(y: list[float], lags: int, trend: bool = False) -> KpssResult: ...
+
+class GrangerCausalityResult:
+    lag: int
+    f_statistic: float
+    p_value: float
+    ssr_restricted: float
+    ssr_unrestricted: float
+    df_num: int
+    df_den: int
+
+def granger_causality(y: list[float], x: list[float], lag: int) -> GrangerCausalityResult: ...
+
+class EngleGrangerResult:
+    stage1_coefficients: list[float]
+    stage1_residuals: list[float]
+    adf_statistic: float
+    adf_lags: int
+    p_value: float
+    critical_values: tuple[float, float, float]
+
+def engle_granger(y: list[float], x: list[float], lags: int) -> EngleGrangerResult: ...
+
 class PanelOls:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def within_df(self, enabled: bool) -> None: ...
+    def cluster_entity(self) -> None: ...
+    def cluster(self, groups: list[int]) -> None: ...
+    def robust(self) -> None: ...
     def fit_entity_fe(
         self, x: list[list[float]], y: list[float], entities: list[int]
     ) -> OlsResult: ...
@@ -316,6 +538,38 @@ class PanelOls:
         entities: list[int],
         times: list[int],
     ) -> OlsResult: ...
+    def fit_random_effects(
+        self, x: list[list[float]], y: list[float], entities: list[int]
+    ) -> PanelReResult: ...
+    def hausman_test(
+        self, x: list[list[float]], y: list[float], entities: list[int]
+    ) -> HausmanResult: ...
+
+class PanelReResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    t_statistics: list[float]
+    p_values: list[float]
+    covariance_matrix: list[list[float]]
+    r_squared: float
+    adj_r_squared: float
+    ssr: float
+    sigma2_e: float
+    sigma2_u: float
+    theta: list[float]
+    entities: list[int]
+    n: int
+    n_entities: int
+    k: int
+    feature_names: list[str]
+    fitted_values: list[float]
+    residuals: list[float]
+
+class HausmanResult:
+    statistic: float
+    df: int
+    p_value: float
+    diff: list[float]
 
 class DataFrame:
     def __init__(self) -> None: ...
@@ -323,6 +577,51 @@ class DataFrame:
     def add_categorical_column(self, name: str, values: list[str]) -> None: ...
     def ols(self, formula: str) -> OlsResult: ...
     def glm(self, formula: str, family: str) -> object: ...
+    def nrows(self) -> int: ...
+    def column(self, name: str) -> list[float]: ...
+    def categorical_column(self, name: str) -> list[str]: ...
+    def drop_missing(self) -> "DataFrame": ...
+    def wls(self, formula: str, weights: str) -> OlsResult: ...
+    def quantile(self, formula: str, quantile: float) -> QuantileRegressionResult: ...
+    def logistic(self, formula: str) -> LogisticResult: ...
+    def poisson(self, formula: str) -> PoissonResult: ...
+    def probit(self, formula: str) -> ProbitResult: ...
+    def negative_binomial(self, formula: str) -> NegativeBinomialResult: ...
+    def multinomial(self, formula: str) -> MultinomialLogitResult: ...
+    def ordered_logit(self, formula: str) -> OrderedLogitResult: ...
+    def zip(self, formula: str) -> ZeroInflatedPoissonResult: ...
+    def gamma(self, formula: str) -> GammaResult: ...
+    def inverse_gaussian(self, formula: str) -> InverseGaussianResult: ...
+    def robust(self, formula: str) -> RobustLinearResult: ...
+    def panel_fe(self, formula: str, entity: str) -> OlsResult: ...
+    def panel_time_fe(self, formula: str, time: str) -> OlsResult: ...
+    def panel_re(self, formula: str, entity: str) -> PanelReResult: ...
+    def mixed(self, formula: str, group: str) -> MixedLinearResult: ...
+
+class QuantileRegressionResult:
+    quantile: float
+    coefficients: list[float]
+    std_errors: list[float]
+    z_statistics: list[float]
+    p_values: list[float]
+    fitted_values: list[float]
+    residuals: list[float]
+    objective: float
+    pseudo_r1: float
+    sparsity: float
+    n: int
+    df_resid: int
+    iterations: int
+    converged: bool
+    feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
+
+class QuantileRegression:
+    def __init__(
+        self, quantile: float = 0.5, feature_names: list[str] | None = None
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> QuantileRegressionResult: ...
 
 class SarimaResult:
     ar_coefficients: list[float]
@@ -569,6 +868,9 @@ def tukey_hsd(
     alpha: float = 0.05,
     names: Optional[list[str]] = None,
 ) -> TukeyHsdResult: ...
+def studentized_range_cdf(q: float, k: float, nu: float) -> float: ...
+def studentized_range_p_value(q: float, k: float, nu: float) -> float: ...
+def studentized_range_critical_value(alpha: float, k: float, nu: float) -> float: ...
 
 class WaldTestResult:
     chi2_statistic: float
@@ -642,3 +944,350 @@ def white_test(
 def reset_test(
     y: list[float], x: list[list[float]], powers: list[int]
 ) -> DiagnosticTestResult: ...
+
+class GamResult:
+    ols: OlsResult
+    lambda_: Optional[float]
+    edf: Optional[float]
+    gcv: Optional[float]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class Gam:
+    def __init__(self) -> None: ...
+    def linear(self, column: int) -> None: ...
+    def smooth(self, column: int, knots: list[float], degree: int = 3) -> None: ...
+    def no_intercept(self) -> None: ...
+    def penalized(self, lambda_: Optional[float] = None) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> GamResult: ...
+
+class IvRegressionResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    t_statistics: list[float]
+    p_values: list[float]
+    fitted_values: list[float]
+    residuals: list[float]
+    r_squared: float
+    ssr: float
+    mse_resid: float
+    n: int
+    k: int
+    instruments: int
+    df_resid: int
+    overidentification_df: int
+    feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class Iv2Sls:
+    def __init__(
+        self, no_intercept: bool = False, feature_names: Optional[list[str]] = None
+    ) -> None: ...
+    def fit(
+        self,
+        x: list[list[float]],
+        y: list[float],
+        instruments: list[list[float]],
+    ) -> IvRegressionResult: ...
+
+class LocalLevelResult:
+    level: list[float]
+    fitted_values: list[float]
+    log_likelihood: float
+    def forecast(self, steps: int) -> list[float]: ...
+
+class LocalLevelModel:
+    def __init__(
+        self,
+        observation_variance: float,
+        level_variance: float,
+        initial_level: Optional[float] = None,
+        initial_variance: Optional[float] = None,
+    ) -> None: ...
+    def fit(self, y: list[float]) -> LocalLevelResult: ...
+
+class ManovaResult:
+    wilks_lambda: float
+    f_statistic: float
+    p_value: float
+    df_hypothesis: float
+    df_error: float
+    groups: int
+    responses: int
+
+def one_way_manova(groups: list[list[list[float]]]) -> ManovaResult: ...
+
+class PcaResult:
+    components: list[list[float]]
+    explained_variance: list[float]
+    explained_variance_ratio: list[float]
+    mean: list[float]
+    def transform(self, x: list[list[float]], components: int) -> list[list[float]]: ...
+
+def pca(x: list[list[float]]) -> PcaResult: ...
+
+class ImputationResult:
+    data: list[list[float]]
+    column_means: list[float]
+    imputed_cells: int
+
+class MiceImputer:
+    def __init__(self, iterations: int = 5) -> None: ...
+    def mean_impute(self, data: list[list[Optional[float]]]) -> ImputationResult: ...
+    def fit_transform(self, data: list[list[Optional[float]]]) -> ImputationResult: ...
+
+class IpwResult:
+    ate: float
+    att: float
+    treated_mean: float
+    control_mean: float
+    propensity_scores: list[float]
+    propensity_model: LogisticResult
+
+class BalanceDiagnostic:
+    column: int
+    treated_mean: float
+    control_mean: float
+    standardized_mean_difference: float
+
+class PropensityScore:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit(self, x: list[list[float]], treatment: list[float]) -> LogisticResult: ...
+    def ipw(
+        self, x: list[list[float]], treatment: list[float], outcome: list[float]
+    ) -> IpwResult: ...
+
+def balance_diagnostics(
+    x: list[list[float]], treatment: list[float]
+) -> list[BalanceDiagnostic]: ...
+
+class RegressionMetricsResult:
+    mae: float
+    mse: float
+    rmse: float
+    mape: float
+    r_squared: float
+
+def regression_metrics(y_true: list[float], y_pred: list[float]) -> RegressionMetricsResult: ...
+
+class ConfusionMatrixResult:
+    threshold: float
+    true_positives: int
+    false_positives: int
+    true_negatives: int
+    false_negatives: int
+
+def confusion_matrix(
+    y_true: list[float], probabilities: list[float], threshold: float
+) -> ConfusionMatrixResult: ...
+
+class BootstrapIntervalResult:
+    estimate: float
+    lower: float
+    upper: float
+
+def bootstrap_mean_interval(
+    data: list[float], resamples: int, alpha: float
+) -> BootstrapIntervalResult: ...
+
+class RobustLinearResult:
+    fit: OlsResult
+    weights: list[float]
+    iterations: int
+    robust_std_errors: list[float]
+    robust_t_statistics: list[float]
+    robust_p_values: list[float]
+
+class RobustLinearModel:
+    def __init__(
+        self,
+        tuning: float = 1.345,
+        max_iter: int = 50,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RobustLinearResult: ...
+
+def pearson(x: list[float], y: list[float]) -> float: ...
+def spearman(x: list[float], y: list[float]) -> float: ...
+def correlation_matrix(variables: list[list[float]]) -> list[list[float]]: ...
+
+class Summary:
+    n: int
+    mean: float
+    std: float
+    variance: float
+    min: float
+    max: float
+    median: float
+    q1: float
+    q3: float
+    skewness: float
+    kurtosis: float
+
+def describe(data: list[float]) -> Summary: ...
+
+class ExponentialSmoothingResult:
+    alpha: float
+    beta: float
+    gamma: float
+    phi: float
+    level: float
+    trend: float
+    season: list[float]
+    fitted_values: list[float]
+    residuals: list[float]
+    sse: float
+    aic: float
+    bic: float
+    n: int
+    def forecast(self, steps: int) -> list[float]: ...
+
+class ExponentialSmoothing:
+    def __init__(self) -> None: ...
+    def with_trend(self) -> None: ...
+    def damped(self, damped: bool) -> None: ...
+    def with_seasonal(self, kind: str, period: int) -> None: ...
+    def smoothing_level(self, alpha: Optional[float] = None) -> None: ...
+    def smoothing_trend(self, beta: Optional[float] = None) -> None: ...
+    def smoothing_seasonal(self, gamma: Optional[float] = None) -> None: ...
+    def damping_trend(self, phi: Optional[float] = None) -> None: ...
+    def fit(self, y: list[float]) -> ExponentialSmoothingResult: ...
+
+class DecompositionResult:
+    observed: list[float]
+    trend: list[float]
+    seasonal: list[float]
+    resid: list[float]
+    period: int
+
+def seasonal_decompose(
+    y: list[float], period: int, model: str = "additive"
+) -> DecompositionResult: ...
+
+class StlResult:
+    observed: list[float]
+    trend: list[float]
+    seasonal: list[float]
+    resid: list[float]
+    weights: list[float]
+    period: int
+
+class Stl:
+    def __init__(self, period: int, robust: bool = False) -> None: ...
+    def fit(self, y: list[float]) -> StlResult: ...
+
+class TTestPower:
+    def __init__(self) -> None: ...
+    def power(
+        self, effect_size: float, nobs: float, alpha: float, alternative: str = "two-sided"
+    ) -> float: ...
+    def solve_nobs(
+        self, effect_size: float, power: float, alpha: float, alternative: str = "two-sided"
+    ) -> float: ...
+
+class TTestIndPower:
+    def __init__(self) -> None: ...
+    def power(
+        self,
+        effect_size: float,
+        nobs1: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+    def solve_nobs(
+        self,
+        effect_size: float,
+        power: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+
+class NormalIndPower:
+    def __init__(self) -> None: ...
+    def power(
+        self,
+        effect_size: float,
+        nobs1: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+    def solve_nobs(
+        self,
+        effect_size: float,
+        power: float,
+        alpha: float,
+        ratio: float = 1.0,
+        alternative: str = "two-sided",
+    ) -> float: ...
+
+class FTestAnovaPower:
+    def __init__(self) -> None: ...
+    def power(self, effect_size: float, nobs: float, alpha: float, k_groups: float) -> float: ...
+    def solve_nobs(
+        self, effect_size: float, power: float, alpha: float, k_groups: float
+    ) -> float: ...
+
+def noncentral_t_cdf(t: float, df: float, nc: float) -> float: ...
+def noncentral_f_cdf(f: float, df1: float, df2: float, nc: float) -> float: ...
+
+class ProportionsZTestResult:
+    statistic: float
+    p_value: float
+    proportions: list[float]
+
+def proportions_ztest(
+    counts: list[int],
+    nobs: list[int],
+    value: Optional[float] = None,
+    alternative: str = "two-sided",
+) -> ProportionsZTestResult: ...
+def proportion_confint(
+    count: int, nobs: int, alpha: float, method: str = "normal"
+) -> tuple[float, float]: ...
+def proportion_effectsize(prop1: float, prop2: float) -> float: ...
+
+class PlotOptions:
+    width: int
+    height: int
+    title: str
+    x_label: str
+    y_label: str
+    color: str
+    background: str
+    def __init__(
+        self,
+        width: int = 720,
+        height: int = 420,
+        title: str = "",
+        x_label: str = "",
+        y_label: str = "",
+        color: str = "#2563eb",
+        background: str = "#ffffff",
+    ) -> None: ...
+
+def line_plot_svg(y: list[float], options: Optional[PlotOptions] = None) -> str: ...
+def scatter_plot_svg(
+    x: list[float], y: list[float], options: Optional[PlotOptions] = None
+) -> str: ...
+def residual_plot_svg(
+    fitted: list[float], residuals: list[float], options: Optional[PlotOptions] = None
+) -> str: ...
+def acf_plot_svg(acf: list[float], options: Optional[PlotOptions] = None) -> str: ...
+
+class Plot:
+    def __init__(self) -> None: ...
+    def title(self, title: str) -> None: ...
+    def xlabel(self, label: str) -> None: ...
+    def ylabel(self, label: str) -> None: ...
+    def width(self, width: float) -> None: ...
+    def height(self, height: float) -> None: ...
+    def line(self, x: list[float], y: list[float], label: str = "") -> None: ...
+    def scatter(self, x: list[float], y: list[float], label: str = "") -> None: ...
+    def bar(self, x: list[float], heights: list[float], label: str = "") -> None: ...
+    def step(self, x: list[float], y: list[float], label: str = "") -> None: ...
+    def band(self, x: list[float], lo: list[float], hi: list[float]) -> None: ...
+    def hline(self, y: float, dashed: bool = False) -> None: ...
+    def to_svg(self) -> str: ...
+    def save(self, path: str) -> None: ...

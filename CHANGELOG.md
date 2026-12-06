@@ -2,6 +2,251 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.16.0] - 2026-12-06
+
+### Added
+
+- **Noncentral t/F distribution CDFs**, newly bound from `inferust::power`:
+  `noncentral_t_cdf(t, df, nc)` and `noncentral_f_cdf(f, df1, df2, nc)`.
+  These underlie the power/sample-size classes (`TTestPower`,
+  `TTestIndPower`, `NormalIndPower`, `FTestAnovaPower`) and were
+  explicitly documented in the crate's own module table but previously
+  reachable only indirectly through them.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
+## Python package [0.15.0] - 2026-12-06
+
+### Added
+
+- **Studentized range distribution**, newly bound from
+  `inferust::hypothesis::tukey`: `studentized_range_cdf(q, k, nu)`,
+  `studentized_range_p_value(q, k, nu)`, and
+  `studentized_range_critical_value(alpha, k, nu)`. This is the
+  distribution underlying `tukey_hsd`'s p-values and critical values,
+  previously only reachable indirectly through that function.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
+## Python package [0.14.0] - 2026-12-06
+
+### Added
+
+- **`Ols` covariance options**, newly bound from `inferust::regression::Ols`
+  and `inferust::covariance::CovType`: `.robust()` (HC1), `.with_covariance(method)`
+  (`"nonrobust"`, `"hc0"`, `"hc1"`, `"hc2"`, `"hc3"`), `.hac(lags)` (Newey-West),
+  `.cluster_robust(groups)`, and `.stable()` (SVD solver). `Ols` is now a
+  Python-side builder: construct it, call zero or more of these setters, then
+  `.fit(x, y)` builds the underlying Rust `Ols` fresh from the accumulated
+  options.
+- **`OlsResult.diagnostics()`** returning a new `OlsDiagnostics` class
+  (`durbin_watson`, `jarque_bera`, `jarque_bera_p_value`, `skewness`,
+  `kurtosis`, `condition_number`), and **`OlsResult.influence()`** returning
+  a new `OlsInfluence` class (`leverage`, `studentized_residuals`,
+  `cooks_distance`, `dffits_internal`) — both previously unbound despite
+  being documented, implemented Rust-side methods on `OlsResult`.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
+## Python package [0.13.0] - 2026-12-06
+
+### Added
+
+- **Time series diagnostics, newly bound from `inferust::time_series`**:
+  `acf`, `pacf` (with `method="ols"/"durbin_levinson"/"yule_walker"`),
+  `ljung_box`, `adf_test` (Augmented Dickey-Fuller), `kpss_test`,
+  `granger_causality`, and `engle_granger` (cointegration). These were
+  documented in the crate's own module table and README as part of the
+  time-series surface but had no Python bindings at all.
+- **`VarResult.impulse_response(periods)`** - orthogonalized impulse
+  responses (Cholesky identification), previously unbound.
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
+## Python package [0.12.0] - 2026-12-06
+
+### Added
+
+- **`MultinomialLogitResult.predict_proba` / `OrderedLogitResult.predict_proba`**
+  - per-class predicted probabilities, newly bound from the Rust results'
+  existing `predict_proba` methods.
+- **`KaplanMeierResult.survival_at(t)`** - interpolated survival
+  probability at an arbitrary time `t`.
+- **`log_rank_test(times1, events1, times2, events2)`** - two-sample
+  log-rank test comparing survival curves, returning a new `LogRankResult`
+  (`statistic`, `p_value`).
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
+## Python package [0.11.0] - 2026-12-06
+
+### Added
+
+- **Post-estimation `.predict()` / `.predict_proba()` / `.confidence_intervals()`**
+  on fitted result objects that previously had none in Python: `OlsResult`,
+  `LogisticResult`, `PoissonResult`, `GammaResult`, `InverseGaussianResult`,
+  `ProbitResult`, `QuantileRegressionResult`, `RegularizedResult` (Ridge/
+  Lasso/ElasticNet), and `GlsResult` (GLS/FGLS). Predicting on new rows
+  previously required re-fitting or going through the `DataFrame` formula
+  API with a `predict` helper that didn't exist in Python either.
+
+### Fixed
+
+- **`DataFrame.glm(family="binomial"/"poisson"/"gamma"/"inverse_gaussian")`
+  dispatch** now reuses the same centralized result-conversion helpers as
+  the standalone `Logistic`/`Poisson`/`Gamma`/`InverseGaussian` classes,
+  removing duplicated struct-literal construction that would otherwise
+  have needed a fourth manual update site for every future field addition
+  (as already happened once for `OlsResult.covariance_matrix`).
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
+## Python package [0.10.0] - 2026-12-06
+
+### Added
+
+- **`Ridge` / `Lasso` / `ElasticNet`** - regularized linear regression
+  (closed-form ridge; coordinate-descent lasso/elastic net), newly bound
+  from `inferust::regression::regularized`, returning a shared
+  `RegularizedResult`.
+- **`RollingOls` / `RollingOlsResult`** - OLS fit inside a sliding window,
+  producing per-window coefficient/SE/R² paths (`.slopes()` helper).
+- **`RecursiveOls` / `RecursiveOlsResult`** - incremental OLS via the
+  Sherman-Morrison update, with recursive residuals and a CUSUM
+  structural-stability test (`.cusum_reject()`).
+- **`Gls` / `Fgls`** - generalized least squares given an explicit n×n
+  error covariance matrix, and feasible GLS with an estimated AR(1) error
+  structure (Cochrane-Orcutt style), sharing a new `GlsResult`.
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
+## Python package [0.9.0] - 2026-12-06
+
+### Added
+
+- **`QuantileRegressionResult` / `QuantileRegression`** - linear quantile
+  regression via IRLS, newly bound from `inferust::regression::quantile`
+  (`quantile=0.5` gives median regression).
+- **`DataFrame` formula API greatly expanded** - the Python `DataFrame`
+  previously only exposed `.ols()` and `.glm()`; it now also has `.wls()`,
+  `.quantile()`, `.logistic()`, `.poisson()`, `.probit()`,
+  `.negative_binomial()`, `.multinomial()`, `.ordered_logit()`, `.zip()`,
+  `.gamma()`, `.inverse_gaussian()`, `.robust()`, `.panel_fe()`,
+  `.panel_time_fe()`, `.panel_re()`, and `.mixed()`, matching the full
+  formula-fitting surface already present in the Rust `DataFrame`.
+- **`DataFrame` data-manipulation helpers** - `.nrows()`, `.column(name)`,
+  `.categorical_column(name)`, and `.drop_missing()`.
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
+## Python package [0.8.0] - 2026-12-06
+
+### Added
+
+- **`OlsResult.covariance_matrix`** - the coefficient covariance matrix is
+  now exposed on `OlsResult` (previously only used internally by the Rust
+  crate).
+- **`PanelOls` builder options** - `.within_df(enabled)`,
+  `.cluster_entity()`, `.cluster(groups)`, and `.robust()`, matching the
+  Rust builder's covariance configuration for the fixed-effects fitters.
+- **`PanelOls.fit_random_effects`** - entity random-effects GLS via the
+  Swamy-Arora estimator, returning a new `PanelReResult`.
+- **`PanelOls.hausman_test`** - Hausman specification test comparing
+  entity fixed-effects and random-effects slopes, returning a new
+  `HausmanResult`.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
+## Python package [0.7.0] - 2026-12-06
+
+### Added
+
+- **`Plot`** - full-featured SVG/ASCII plot builder: line, scatter, bar,
+  step, and shaded-band series, plus horizontal reference lines, built
+  via a mutable builder (`.title`, `.xlabel`, `.ylabel`, `.width`,
+  `.height`, `.line`, `.scatter`, `.bar`, `.step`, `.band`, `.hline`)
+  and rendered with `.to_svg()` or written directly with `.save(path)`.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
+## Python package [0.6.0] - 2026-12-06
+
+### Added
+
+- **Power analysis** - `TTestPower`, `TTestIndPower`, `NormalIndPower`,
+  and `FTestAnovaPower`, each with `.power(...)` and `.solve_nobs(...)`.
+- **Proportion inference** - `proportions_ztest`, `proportion_confint`
+  (normal/Wald, Wilson, Clopper-Pearson, Agresti-Coull, Jeffreys), and
+  `proportion_effectsize` (Cohen's h).
+- **SVG plotting** - `line_plot_svg`, `scatter_plot_svg`,
+  `residual_plot_svg`, and `acf_plot_svg`, configurable via `PlotOptions`.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
+## Python package [0.5.0] - 2026-12-06
+
+### Added
+
+- **`MiceImputer`** - mean imputation and chained-equations (MICE-style)
+  imputation for matrices with missing cells (`.mean_impute(data)`,
+  `.fit_transform(data)`), where missing cells are `None`.
+- **`PropensityScore`** and **`balance_diagnostics`** - propensity-score
+  fitting, inverse-probability-weighted ATE/ATT estimation (`.ipw`), and
+  standardized mean-difference covariate balance diagnostics.
+- **Evaluation metrics** - `regression_metrics` (MAE/MSE/RMSE/MAPE/R²),
+  `confusion_matrix`, and `bootstrap_mean_interval`.
+- **`RobustLinearModel`** - Huber robust linear regression via IRLS, with
+  sandwich standard errors.
+- **Correlation** - `pearson`, `spearman`, and `correlation_matrix`.
+- **`describe`** - descriptive statistics (mean, std, variance, quartiles,
+  skewness, excess kurtosis).
+- **`ExponentialSmoothing`** - Holt-Winters exponential smoothing (SES,
+  Holt's linear trend, and seasonal variants), with `.forecast(steps)`.
+- **`seasonal_decompose`** and **`Stl`** - classical and STL seasonal
+  decomposition.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
+## Python package [0.4.0] - 2026-12-06
+
+### Added
+
+- **`Gam`** - Gaussian additive model with truncated-power spline terms,
+  built via `.linear(column)` / `.smooth(column, knots, degree=3)` /
+  `.no_intercept()` / `.penalized(lambda_=None)`, then `.fit(x, y)`. The
+  result exposes the underlying `OlsResult` as `.ols`, plus `.lambda_`,
+  `.edf`, `.gcv`, and `.predict(x)`.
+- **`Iv2Sls`** - instrumental-variables / two-stage-least-squares
+  regression (`.fit(x, y, instruments)`), with the usual coefficient,
+  standard-error, and fit-statistic fields plus `.predict(x)`.
+- **`LocalLevelModel`** - local-level (random-walk-plus-noise) structural
+  time series model fit by the Kalman filter
+  (`LocalLevelModel(observation_variance, level_variance).fit(y)`), with
+  `.level`, `.fitted_values`, `.log_likelihood`, and `.forecast(steps)`.
+- **`one_way_manova`** and **`pca`** - one-way MANOVA (Wilks' lambda with
+  Rao's F approximation) and principal component analysis
+  (`PcaResult.transform(x, components)`).
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.3.0] - 2026-12-06
 
 ### Added
