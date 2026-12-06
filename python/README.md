@@ -200,6 +200,11 @@ inferust.chisq_independence(table)
 inferust.mann_whitney(a, b)
 inferust.anova_one_way([group1, group2, group3])
 inferust.tukey_hsd([group1, group2, group3])
+
+# Studentized range distribution (underlies Tukey HSD)
+inferust.studentized_range_cdf(q=3.5, k=4, nu=20)
+inferust.studentized_range_p_value(q=3.5, k=4, nu=20)
+inferust.studentized_range_critical_value(alpha=0.05, k=4, nu=20)
 inferust.multicomp_adjust(p_values, alpha=0.05, method="holm")
 inferust.wald_linear(beta, cov, r, q)
 

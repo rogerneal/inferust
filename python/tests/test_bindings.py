@@ -737,3 +737,34 @@ def test_ols_covariance_options_and_diagnostics():
     assert len(influence.dffits_internal) == n
     assert _all_finite(influence.leverage)
     assert _all_finite(influence.cooks_distance)
+
+
+def test_studentized_range_distribution():
+    q = 3.5
+    k = 4.0
+    nu = 20.0
+
+    cdf = inferust.studentized_range_cdf(q, k, nu)
+    assert 0.0 <= cdf <= 1.0
+
+    p_value = inferust.studentized_range_p_value(q, k, nu)
+    assert abs(p_value - (1.0 - cdf)) < 1e-9
+
+    crit = inferust.studentized_range_critical_value(0.05, k, nu)
+    roundtrip = inferust.studentized_range_cdf(crit, k, nu)
+    assert abs(roundtrip - 0.95) < 1e-6
+
+    cdf_inf = inferust.studentized_range_cdf(q, k, float("inf"))
+    assert math.isfinite(cdf_inf)
+
+    try:
+        inferust.studentized_range_cdf(1.0, 1.0, nu)
+        raise AssertionError("expected a ValueError for k < 2")
+    except ValueError:
+        pass
+
+    try:
+        inferust.studentized_range_critical_value(1.5, k, nu)
+        raise AssertionError("expected a ValueError for alpha outside (0, 1)")
+    except ValueError:
+        pass

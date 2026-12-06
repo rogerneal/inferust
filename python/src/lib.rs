@@ -3699,6 +3699,27 @@ fn tukey_hsd(
     })
 }
 
+/// CDF of the studentized range distribution: `P(Q <= q)` for the range of
+/// `k` iid standard normal variables divided by an independent scale
+/// estimate with `nu` degrees of freedom. Pass `nu = float("inf")` for the
+/// known-variance limiting case.
+#[pyfunction]
+fn studentized_range_cdf(q: f64, k: f64, nu: f64) -> PyResult<f64> {
+    ::inferust::hypothesis::tukey::studentized_range_cdf(q, k, nu).map_err(to_py_err)
+}
+
+/// Upper-tail p-value for an observed studentized range statistic.
+#[pyfunction]
+fn studentized_range_p_value(q: f64, k: f64, nu: f64) -> PyResult<f64> {
+    ::inferust::hypothesis::tukey::studentized_range_p_value(q, k, nu).map_err(to_py_err)
+}
+
+/// Critical value `q*` such that `P(Q <= q*) = 1 - alpha`.
+#[pyfunction]
+fn studentized_range_critical_value(alpha: f64, k: f64, nu: f64) -> PyResult<f64> {
+    ::inferust::hypothesis::tukey::studentized_range_critical_value(alpha, k, nu).map_err(to_py_err)
+}
+
 #[pyclass(module = "inferust")]
 struct WaldTestResult {
     #[pyo3(get)]
@@ -5610,6 +5631,9 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(anova_two_way, m)?)?;
     m.add_function(wrap_pyfunction!(multicomp_adjust, m)?)?;
     m.add_function(wrap_pyfunction!(tukey_hsd, m)?)?;
+    m.add_function(wrap_pyfunction!(studentized_range_cdf, m)?)?;
+    m.add_function(wrap_pyfunction!(studentized_range_p_value, m)?)?;
+    m.add_function(wrap_pyfunction!(studentized_range_critical_value, m)?)?;
     m.add_function(wrap_pyfunction!(wald_linear, m)?)?;
     m.add_function(wrap_pyfunction!(table2x2, m)?)?;
     m.add_function(wrap_pyfunction!(odds_ratio_ci, m)?)?;

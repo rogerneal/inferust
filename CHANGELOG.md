@@ -2,6 +2,20 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.15.0] - 2026-12-06
+
+### Added
+
+- **Studentized range distribution**, newly bound from
+  `inferust::hypothesis::tukey`: `studentized_range_cdf(q, k, nu)`,
+  `studentized_range_p_value(q, k, nu)`, and
+  `studentized_range_critical_value(alpha, k, nu)`. This is the
+  distribution underlying `tukey_hsd`'s p-values and critical values,
+  previously only reachable indirectly through that function.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
 ## Python package [0.14.0] - 2026-12-06
 
 ### Added
