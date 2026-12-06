@@ -2578,7 +2578,6 @@ fn reset_test(y: Vec<f64>, x: Vec<Vec<f64>>, powers: Vec<u32>) -> PyResult<Diagn
         .map_err(to_py_err)
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════
 // Generalized additive model (GAM)
 // ═══════════════════════════════════════════════════════════════════════
