@@ -2578,6 +2578,372 @@ fn reset_test(y: Vec<f64>, x: Vec<Vec<f64>>, powers: Vec<u32>) -> PyResult<Diagn
         .map_err(to_py_err)
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════
+// Generalized additive model (GAM)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting a [`Gam`] model.
+#[pyclass(module = "inferust")]
+struct GamResult {
+    #[pyo3(get)]
+    ols: Py<OlsResult>,
+    #[pyo3(get, name = "lambda_")]
+    lambda: Option<f64>,
+    #[pyo3(get)]
+    edf: Option<f64>,
+    #[pyo3(get)]
+    gcv: Option<f64>,
+    inner: ::inferust::gam::GamResult,
+}
+
+#[pymethods]
+impl GamResult {
+    /// Predict response means for new rows.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// Gaussian additive model with truncated-power spline terms.
+///
+/// >>> import inferust
+/// >>> model = inferust.Gam()
+/// >>> model.linear(0)
+/// >>> model.smooth(1, knots=[2.0, 4.0, 6.0])
+/// >>> result = model.fit(x, y)
+/// >>> result.predict(x_new)
+#[pyclass(module = "inferust")]
+#[derive(Default)]
+struct Gam {
+    linear_columns: Vec<usize>,
+    terms: Vec<(usize, Vec<f64>, usize)>,
+    add_intercept: bool,
+    smoothing: Option<Option<f64>>,
+}
+
+#[pymethods]
+impl Gam {
+    #[new]
+    fn new() -> Self {
+        Gam {
+            linear_columns: Vec::new(),
+            terms: Vec::new(),
+            add_intercept: true,
+            smoothing: None,
+        }
+    }
+
+    /// Add an un-smoothed linear predictor column.
+    fn linear(&mut self, column: usize) {
+        self.linear_columns.push(column);
+    }
+
+    /// Add a smooth spline term for a predictor column.
+    #[pyo3(signature = (column, knots, degree=3))]
+    fn smooth(&mut self, column: usize, knots: Vec<f64>, degree: usize) {
+        self.terms.push((column, knots, degree));
+    }
+
+    /// Fit without an intercept.
+    fn no_intercept(&mut self) {
+        self.add_intercept = false;
+    }
+
+    /// Enable the knot-column penalty. `lambda_=None` selects it by GCV.
+    #[pyo3(signature = (lambda_=None))]
+    fn penalized(&mut self, lambda_: Option<f64>) {
+        self.smoothing = Some(lambda_);
+    }
+
+    fn fit(&self, py: Python<'_>, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<GamResult> {
+        let mut model = ::inferust::gam::GaussianGam::new();
+        for &col in &self.linear_columns {
+            model = model.linear(col);
+        }
+        for (col, knots, degree) in &self.terms {
+            model = model.smooth(::inferust::gam::SplineTerm::new(
+                *col,
+                knots.clone(),
+                *degree,
+            ));
+        }
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(lambda_opt) = self.smoothing {
+            model = model.smoothing(lambda_opt);
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(GamResult {
+            ols: Py::new(py, ols_result_from_rust(result.ols.clone()))?,
+            lambda: result.lambda,
+            edf: result.edf,
+            gcv: result.gcv,
+            inner: result,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Instrumental variables / 2SLS (GMM starter)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting an [`Iv2Sls`] model.
+#[pyclass(module = "inferust")]
+struct IvRegressionResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    t_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    r_squared: f64,
+    #[pyo3(get)]
+    ssr: f64,
+    #[pyo3(get)]
+    mse_resid: f64,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    instruments: usize,
+    #[pyo3(get)]
+    df_resid: usize,
+    #[pyo3(get)]
+    overidentification_df: usize,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    inner: ::inferust::gmm::IvRegressionResult,
+}
+
+#[pymethods]
+impl IvRegressionResult {
+    /// Predict fitted values for new rows of `x`.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// Linear instrumental-variables regression fit by two-stage least squares.
+///
+/// `instruments` is the full instrument matrix excluding the intercept: for
+/// models with exogenous controls, include those controls alongside the
+/// excluded instruments.
+///
+/// >>> import inferust
+/// >>> model = inferust.Iv2Sls()
+/// >>> result = model.fit(x, y, instruments)
+#[pyclass(module = "inferust")]
+struct Iv2Sls {
+    no_intercept: bool,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl Iv2Sls {
+    #[new]
+    #[pyo3(signature = (no_intercept=false, feature_names=None))]
+    fn new(no_intercept: bool, feature_names: Option<Vec<String>>) -> Self {
+        Iv2Sls {
+            no_intercept,
+            feature_names,
+        }
+    }
+
+    fn fit(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        instruments: Vec<Vec<f64>>,
+    ) -> PyResult<IvRegressionResult> {
+        let mut model = ::inferust::gmm::Iv2Sls::new();
+        if self.no_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y, &instruments).map_err(to_py_err)?;
+        Ok(IvRegressionResult {
+            coefficients: result.coefficients.clone(),
+            std_errors: result.std_errors.clone(),
+            t_statistics: result.t_statistics.clone(),
+            p_values: result.p_values.clone(),
+            fitted_values: result.fitted_values.clone(),
+            residuals: result.residuals.clone(),
+            r_squared: result.r_squared,
+            ssr: result.ssr,
+            mse_resid: result.mse_resid,
+            n: result.n,
+            k: result.k,
+            instruments: result.instruments,
+            df_resid: result.df_resid,
+            overidentification_df: result.overidentification_df,
+            feature_names: result.feature_names.clone(),
+            inner: result,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// State-space: local-level model
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting a [`LocalLevelModel`].
+#[pyclass(module = "inferust")]
+struct LocalLevelResult {
+    #[pyo3(get)]
+    level: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    inner: ::inferust::statespace::LocalLevelResult,
+}
+
+#[pymethods]
+impl LocalLevelResult {
+    /// Forecast `steps` observations ahead from the last filtered state.
+    fn forecast(&self, steps: usize) -> PyResult<Vec<f64>> {
+        self.inner.forecast(steps).map_err(to_py_err)
+    }
+}
+
+/// Local-level (random-walk-plus-noise) structural time series model, fit by
+/// the Kalman filter: `y[t] = level[t] + eps[t]`, `level[t+1] = level[t] + eta[t]`.
+///
+/// >>> import inferust
+/// >>> model = inferust.LocalLevelModel(observation_variance=1.0, level_variance=0.1)
+/// >>> result = model.fit(y)
+/// >>> result.forecast(steps=5)
+#[pyclass(module = "inferust")]
+struct LocalLevelModel {
+    observation_variance: f64,
+    level_variance: f64,
+    initial_level: Option<f64>,
+    initial_variance: Option<f64>,
+}
+
+#[pymethods]
+impl LocalLevelModel {
+    #[new]
+    #[pyo3(signature = (observation_variance, level_variance, initial_level=None, initial_variance=None))]
+    fn new(
+        observation_variance: f64,
+        level_variance: f64,
+        initial_level: Option<f64>,
+        initial_variance: Option<f64>,
+    ) -> Self {
+        LocalLevelModel {
+            observation_variance,
+            level_variance,
+            initial_level,
+            initial_variance,
+        }
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<LocalLevelResult> {
+        let mut model =
+            ::inferust::statespace::LocalLevel::new(self.observation_variance, self.level_variance);
+        if let Some(level) = self.initial_level {
+            model = model.initial_level(level);
+        }
+        if let Some(variance) = self.initial_variance {
+            model = model.initial_variance(variance);
+        }
+        let result = model.fit(&y).map_err(to_py_err)?;
+        Ok(LocalLevelResult {
+            level: result.level().to_vec(),
+            fitted_values: result.fitted_values().to_vec(),
+            log_likelihood: result.filter.log_likelihood,
+            inner: result,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Multivariate: MANOVA, PCA
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct ManovaResult {
+    #[pyo3(get)]
+    wilks_lambda: f64,
+    #[pyo3(get)]
+    f_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    df_hypothesis: f64,
+    #[pyo3(get)]
+    df_error: f64,
+    #[pyo3(get)]
+    groups: usize,
+    #[pyo3(get)]
+    responses: usize,
+}
+
+/// One-way MANOVA (Wilks' lambda with Rao's F approximation). Each group is
+/// an n x p matrix of response rows.
+#[pyfunction]
+fn one_way_manova(groups: Vec<Vec<Vec<f64>>>) -> PyResult<ManovaResult> {
+    ::inferust::multivariate::one_way_manova(&groups)
+        .map(|r| ManovaResult {
+            wilks_lambda: r.wilks_lambda,
+            f_statistic: r.f_statistic,
+            p_value: r.p_value,
+            df_hypothesis: r.df_hypothesis,
+            df_error: r.df_error,
+            groups: r.groups,
+            responses: r.responses,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct PcaResult {
+    #[pyo3(get)]
+    components: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    explained_variance: Vec<f64>,
+    #[pyo3(get)]
+    explained_variance_ratio: Vec<f64>,
+    #[pyo3(get)]
+    mean: Vec<f64>,
+    inner: ::inferust::multivariate::PcaResult,
+}
+
+#[pymethods]
+impl PcaResult {
+    /// Project rows of `x` onto the first `components` principal components.
+    fn transform(&self, x: Vec<Vec<f64>>, components: usize) -> PyResult<Vec<Vec<f64>>> {
+        self.inner.transform(&x, components).map_err(to_py_err)
+    }
+}
+
+/// Principal component analysis via the covariance eigendecomposition.
+#[pyfunction]
+fn pca(x: Vec<Vec<f64>>) -> PyResult<PcaResult> {
+    ::inferust::multivariate::pca(&x)
+        .map(|r| PcaResult {
+            components: r.components.clone(),
+            explained_variance: r.explained_variance.clone(),
+            explained_variance_ratio: r.explained_variance_ratio.clone(),
+            mean: r.mean.clone(),
+            inner: r,
+        })
+        .map_err(to_py_err)
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -2673,5 +3039,15 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(breusch_pagan, m)?)?;
     m.add_function(wrap_pyfunction!(white_test, m)?)?;
     m.add_function(wrap_pyfunction!(reset_test, m)?)?;
+    m.add_class::<Gam>()?;
+    m.add_class::<GamResult>()?;
+    m.add_class::<Iv2Sls>()?;
+    m.add_class::<IvRegressionResult>()?;
+    m.add_class::<LocalLevelModel>()?;
+    m.add_class::<LocalLevelResult>()?;
+    m.add_class::<ManovaResult>()?;
+    m.add_class::<PcaResult>()?;
+    m.add_function(wrap_pyfunction!(one_way_manova, m)?)?;
+    m.add_function(wrap_pyfunction!(pca, m)?)?;
     Ok(())
 }

@@ -6,16 +6,16 @@ statsmodels-style statistics library written in Rust.
 This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
 Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
 OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
-Arima, Sarima, Sarimax, Var, Vecm, Varmax, and PanelOls, plus a `DataFrame`
-for R-style formula fitting (`"y ~ x1 + C(group)"`). Also includes the
-hypothesis-testing module (t-tests, chi-squared, ANOVA, Tukey HSD,
-multiple-testing corrections, Mann-Whitney, Kruskal-Wallis, Wilcoxon
-signed-rank, sign test, KS tests, Shapiro-Wilk, Anderson-Darling,
-Lilliefors, Wald linear-restriction tests), contingency-table statistics
-(2x2 tables, odds/risk ratios, McNemar, CMH), and regression diagnostics
-(VIF, Breusch-Pagan, White, RESET). Ships with type stubs (`.pyi`) for
-IDE/mypy support. More models will be added over time following the same
-pattern.
+Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel, and
+PanelOls, plus a `DataFrame` for R-style formula fitting
+(`"y ~ x1 + C(group)"`). Also includes the hypothesis-testing module
+(t-tests, chi-squared, ANOVA, Tukey HSD, multiple-testing corrections,
+Mann-Whitney, Kruskal-Wallis, Wilcoxon signed-rank, sign test, KS tests,
+Shapiro-Wilk, Anderson-Darling, Lilliefors, Wald linear-restriction tests),
+contingency-table statistics (2x2 tables, odds/risk ratios, McNemar, CMH),
+regression diagnostics (VIF, Breusch-Pagan, White, RESET), and MANOVA/PCA.
+Ships with type stubs (`.pyi`) for IDE/mypy support. More models will be
+added over time following the same pattern.
 
 ```python
 import inferust
@@ -82,6 +82,23 @@ varmax_result = inferust.Varmax(lags=1).fit([y1, y2], exog)
 
 # Panel fixed effects
 result = inferust.PanelOls().fit_entity_fe(x, y, entities)
+
+# Gaussian additive model with spline terms
+model = inferust.Gam()
+model.smooth(0, knots=[2.0, 4.0, 6.0])
+gam_result = model.fit(x, y)
+
+# Instrumental variables / 2SLS
+iv_result = inferust.Iv2Sls().fit(x, y, instruments)
+
+# Local-level (random-walk-plus-noise) structural time series model
+ll_result = inferust.LocalLevelModel(observation_variance=1.0, level_variance=0.1).fit(y)
+ll_forecast = ll_result.forecast(steps=5)
+
+# MANOVA and PCA
+manova_result = inferust.one_way_manova([group1, group2])
+pca_result = inferust.pca(x)
+transformed = pca_result.transform(x, components=2)
 
 # Formula API via DataFrame
 df = inferust.DataFrame()

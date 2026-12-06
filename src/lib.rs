@@ -6,9 +6,10 @@
 //! A growing slice of the crate (OLS, WLS, logistic, Probit, Poisson, Gamma,
 //! InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit,
 //! ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee, Arima, Sarima,
-//! Sarimax, Var, Vecm, Varmax, and PanelOls, plus a formula-based
-//! `DataFrame`, hypothesis tests, contingency tables, and regression
-//! diagnostics) is also usable directly from Python via `pip install
+//! Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel, and PanelOls,
+//! plus a formula-based `DataFrame`, hypothesis tests, contingency tables,
+//! regression diagnostics, MANOVA, and PCA) is also usable directly from
+//! Python via `pip install
 //! inferust` / `uv pip install inferust`; see
 //! [`python/`](https://github.com/rogerneal/inferust/tree/master/python) for
 //! the `pyo3`/`maturin`-based bindings and build-from-source instructions.

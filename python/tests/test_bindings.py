@@ -247,3 +247,47 @@ def test_contingency_and_diagnostics():
     assert inferust.breusch_pagan(ols_result.residuals, x).p_value >= 0
     assert inferust.white_test(ols_result.residuals, x).p_value >= 0
     assert inferust.reset_test(y, x, [2, 3]).p_value >= 0
+
+
+def test_gam_iv_statespace_manova_pca():
+    x = [[float(i)] for i in range(1, 31)]
+    y = [math.sin(i / 3.0) + 0.5 * i for i in range(1, 31)]
+    model = inferust.Gam()
+    model.smooth(0, knots=[5.0, 10.0, 15.0, 20.0, 25.0], degree=3)
+    gam_result = model.fit(x, y)
+    assert _all_finite(gam_result.ols.coefficients)
+    assert gam_result.lambda_ is None or math.isfinite(gam_result.lambda_)
+    assert len(gam_result.predict(x)) == 30
+
+    import random
+
+    random.seed(42)
+    n = 100
+    z = [random.uniform(0, 10) for _ in range(n)]
+    u = [random.gauss(0, 1) for _ in range(n)]
+    x_endog = [z[i] + 0.5 * u[i] + random.gauss(0, 0.1) for i in range(n)]
+    y_iv = [2.0 * x_endog[i] + u[i] + random.gauss(0, 0.1) for i in range(n)]
+    iv_result = inferust.Iv2Sls().fit(
+        [[v] for v in x_endog], y_iv, [[v] for v in z]
+    )
+    assert abs(iv_result.coefficients[1] - 2.0) < 0.5
+    assert len(iv_result.predict([[v] for v in x_endog])) == n
+
+    y_ll = [10.0 + 0.1 * i + math.sin(i * 0.3) for i in range(50)]
+    ll_model = inferust.LocalLevelModel(observation_variance=1.0, level_variance=0.1)
+    ll_result = ll_model.fit(y_ll)
+    assert len(ll_result.level) == 50
+    assert math.isfinite(ll_result.log_likelihood)
+    assert len(ll_result.forecast(5)) == 5
+
+    g1 = [[1.0, 2.0], [1.5, 2.5], [1.2, 2.1], [1.1, 2.3], [1.3, 2.4]]
+    g2 = [[5.0, 6.0], [5.5, 6.5], [5.2, 6.1], [5.1, 6.3], [5.3, 6.4]]
+    manova = inferust.one_way_manova([g1, g2])
+    assert manova.groups == 2
+    assert manova.p_value < 0.05
+
+    pts = [[float(i), float(i) * 2.0 + random.gauss(0, 0.1)] for i in range(1, 21)]
+    pca_result = inferust.pca(pts)
+    assert len(pca_result.components) == 2
+    transformed = pca_result.transform(pts, 1)
+    assert len(transformed) == 20 and len(transformed[0]) == 1

@@ -642,3 +642,83 @@ def white_test(
 def reset_test(
     y: list[float], x: list[list[float]], powers: list[int]
 ) -> DiagnosticTestResult: ...
+
+class GamResult:
+    ols: OlsResult
+    lambda_: Optional[float]
+    edf: Optional[float]
+    gcv: Optional[float]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class Gam:
+    def __init__(self) -> None: ...
+    def linear(self, column: int) -> None: ...
+    def smooth(self, column: int, knots: list[float], degree: int = 3) -> None: ...
+    def no_intercept(self) -> None: ...
+    def penalized(self, lambda_: Optional[float] = None) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> GamResult: ...
+
+class IvRegressionResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    t_statistics: list[float]
+    p_values: list[float]
+    fitted_values: list[float]
+    residuals: list[float]
+    r_squared: float
+    ssr: float
+    mse_resid: float
+    n: int
+    k: int
+    instruments: int
+    df_resid: int
+    overidentification_df: int
+    feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class Iv2Sls:
+    def __init__(
+        self, no_intercept: bool = False, feature_names: Optional[list[str]] = None
+    ) -> None: ...
+    def fit(
+        self,
+        x: list[list[float]],
+        y: list[float],
+        instruments: list[list[float]],
+    ) -> IvRegressionResult: ...
+
+class LocalLevelResult:
+    level: list[float]
+    fitted_values: list[float]
+    log_likelihood: float
+    def forecast(self, steps: int) -> list[float]: ...
+
+class LocalLevelModel:
+    def __init__(
+        self,
+        observation_variance: float,
+        level_variance: float,
+        initial_level: Optional[float] = None,
+        initial_variance: Optional[float] = None,
+    ) -> None: ...
+    def fit(self, y: list[float]) -> LocalLevelResult: ...
+
+class ManovaResult:
+    wilks_lambda: float
+    f_statistic: float
+    p_value: float
+    df_hypothesis: float
+    df_error: float
+    groups: int
+    responses: int
+
+def one_way_manova(groups: list[list[list[float]]]) -> ManovaResult: ...
+
+class PcaResult:
+    components: list[list[float]]
+    explained_variance: list[float]
+    explained_variance_ratio: list[float]
+    mean: list[float]
+    def transform(self, x: list[list[float]], components: int) -> list[list[float]]: ...
+
+def pca(x: list[list[float]]) -> PcaResult: ...

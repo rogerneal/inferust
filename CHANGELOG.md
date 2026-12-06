@@ -2,6 +2,30 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.4.0] - 2026-12-06
+
+### Added
+
+- **`Gam`** - Gaussian additive model with truncated-power spline terms,
+  built via `.linear(column)` / `.smooth(column, knots, degree=3)` /
+  `.no_intercept()` / `.penalized(lambda_=None)`, then `.fit(x, y)`. The
+  result exposes the underlying `OlsResult` as `.ols`, plus `.lambda_`,
+  `.edf`, `.gcv`, and `.predict(x)`.
+- **`Iv2Sls`** - instrumental-variables / two-stage-least-squares
+  regression (`.fit(x, y, instruments)`), with the usual coefficient,
+  standard-error, and fit-statistic fields plus `.predict(x)`.
+- **`LocalLevelModel`** - local-level (random-walk-plus-noise) structural
+  time series model fit by the Kalman filter
+  (`LocalLevelModel(observation_variance, level_variance).fit(y)`), with
+  `.level`, `.fitted_values`, `.log_likelihood`, and `.forecast(steps)`.
+- **`one_way_manova`** and **`pca`** - one-way MANOVA (Wilks' lambda with
+  Rao's F approximation) and principal component analysis
+  (`PcaResult.transform(x, components)`).
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.3.0] - 2026-12-06
 
 ### Added
