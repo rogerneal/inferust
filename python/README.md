@@ -205,6 +205,10 @@ inferust.tukey_hsd([group1, group2, group3])
 inferust.studentized_range_cdf(q=3.5, k=4, nu=20)
 inferust.studentized_range_p_value(q=3.5, k=4, nu=20)
 inferust.studentized_range_critical_value(alpha=0.05, k=4, nu=20)
+
+# Noncentral t/F distributions (used internally by power analysis)
+inferust.noncentral_t_cdf(t=1.5, df=10, nc=0.5)
+inferust.noncentral_f_cdf(f=2.0, df1=3, df2=20, nc=1.0)
 inferust.multicomp_adjust(p_values, alpha=0.05, method="holm")
 inferust.wald_linear(beta, cov, r, q)
 

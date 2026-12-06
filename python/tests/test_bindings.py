@@ -768,3 +768,20 @@ def test_studentized_range_distribution():
         raise AssertionError("expected a ValueError for alpha outside (0, 1)")
     except ValueError:
         pass
+
+
+def test_noncentral_distributions():
+    cdf_t = inferust.noncentral_t_cdf(1.5, 10.0, 0.5)
+    assert 0.0 <= cdf_t <= 1.0
+
+    cdf_f = inferust.noncentral_f_cdf(2.0, 3.0, 20.0, 1.0)
+    assert 0.0 <= cdf_f <= 1.0
+
+    cdf_t0 = inferust.noncentral_t_cdf(1.5, 10.0, 0.0)
+    assert math.isfinite(cdf_t0)
+
+    try:
+        inferust.noncentral_t_cdf(1.0, -1.0, 0.0)
+        raise AssertionError("expected a ValueError for df <= 0")
+    except ValueError:
+        pass

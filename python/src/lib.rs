@@ -5152,6 +5152,20 @@ impl FTestAnovaPower {
     }
 }
 
+/// CDF of the noncentral t distribution with `df` degrees of freedom and
+/// noncentrality `nc`, evaluated at `t`.
+#[pyfunction]
+fn noncentral_t_cdf(t: f64, df: f64, nc: f64) -> PyResult<f64> {
+    ::inferust::power::noncentral_t_cdf(t, df, nc).map_err(to_py_err)
+}
+
+/// CDF of the noncentral F distribution with `(df1, df2)` degrees of freedom
+/// and noncentrality `nc`, evaluated at `f`.
+#[pyfunction]
+fn noncentral_f_cdf(f: f64, df1: f64, df2: f64, nc: f64) -> PyResult<f64> {
+    ::inferust::power::noncentral_f_cdf(f, df1, df2, nc).map_err(to_py_err)
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // Proportion inference
 // ═══════════════════════════════════════════════════════════════════════
@@ -5682,6 +5696,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TTestIndPower>()?;
     m.add_class::<NormalIndPower>()?;
     m.add_class::<FTestAnovaPower>()?;
+    m.add_function(wrap_pyfunction!(noncentral_t_cdf, m)?)?;
+    m.add_function(wrap_pyfunction!(noncentral_f_cdf, m)?)?;
     m.add_class::<ProportionsZTestResult>()?;
     m.add_function(wrap_pyfunction!(proportions_ztest, m)?)?;
     m.add_function(wrap_pyfunction!(proportion_confint, m)?)?;

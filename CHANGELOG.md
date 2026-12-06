@@ -2,6 +2,20 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.16.0] - 2026-12-06
+
+### Added
+
+- **Noncentral t/F distribution CDFs**, newly bound from `inferust::power`:
+  `noncentral_t_cdf(t, df, nc)` and `noncentral_f_cdf(f, df1, df2, nc)`.
+  These underlie the power/sample-size classes (`TTestPower`,
+  `TTestIndPower`, `NormalIndPower`, `FTestAnovaPower`) and were
+  explicitly documented in the crate's own module table but previously
+  reachable only indirectly through them.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
 ## Python package [0.15.0] - 2026-12-06
 
 ### Added

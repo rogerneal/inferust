@@ -1229,6 +1229,9 @@ class FTestAnovaPower:
         self, effect_size: float, power: float, alpha: float, k_groups: float
     ) -> float: ...
 
+def noncentral_t_cdf(t: float, df: float, nc: float) -> float: ...
+def noncentral_f_cdf(f: float, df1: float, df2: float, nc: float) -> float: ...
+
 class ProportionsZTestResult:
     statistic: float
     p_value: float
