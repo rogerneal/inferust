@@ -539,3 +539,59 @@ def test_regularized_and_robust_regression_extensions():
     fgls_result = inferust.Fgls().fit([[v] for v in x1], y)
     assert _all_finite(fgls_result.coefficients)
     assert math.isfinite(fgls_result.rho)
+
+
+def test_post_estimation_predict_and_confidence_intervals():
+    import random
+
+    random.seed(4)
+    n = 40
+    x1 = [random.gauss(0, 1) for _ in range(n)]
+    y = [1.5 + 2.0 * v + random.gauss(0, 0.2) for v in x1]
+    x = [[v] for v in x1]
+
+    ols_result = inferust.Ols().fit(x, y)
+    assert _all_finite(ols_result.predict([[0.0], [1.0]]))
+    ci = ols_result.confidence_intervals(0.05)
+    assert len(ci) == 2
+
+    bin_y = [1.0 if v > 1.5 + random.gauss(0, 1.0) else 0.0 for v in y]
+    logistic_result = inferust.Logistic().fit(x, bin_y)
+    probs = logistic_result.predict_proba([[0.0]])
+    assert 0.0 <= probs[0] <= 1.0
+    assert len(logistic_result.confidence_intervals(0.05)) == 2
+
+    probit_result = inferust.Probit().fit(x, bin_y)
+    probs = probit_result.predict_proba([[0.0]])
+    assert 0.0 <= probs[0] <= 1.0
+
+    count_y = [float(int(abs(v) * 3)) for v in y]
+    poisson_result = inferust.Poisson().fit(x, count_y)
+    assert _all_finite(poisson_result.predict([[0.0]]))
+    assert len(poisson_result.confidence_intervals(0.05)) == 2
+
+    pos_y = [abs(v) + 0.1 for v in y]
+    gamma_result = inferust.Gamma().fit(x, pos_y)
+    assert _all_finite(gamma_result.predict([[0.0]]))
+    assert len(gamma_result.confidence_intervals(0.05)) == 2
+
+    invgauss_result = inferust.InverseGaussian().fit(x, pos_y)
+    invgauss_result.predict([[0.0]])  # may be NaN on ill-conditioned fits; just check it runs
+
+    quantile_result = inferust.QuantileRegression(0.5).fit(x, y)
+    assert _all_finite(quantile_result.predict([[0.0]]))
+    assert len(quantile_result.confidence_intervals(0.05)) == 2
+
+    ridge_result = inferust.Ridge(alpha=0.5).fit(x, y)
+    assert _all_finite(ridge_result.predict([[0.0]]))
+
+    omega = [1.0 if i == j else 0.0 for i in range(n) for j in range(n)]
+    gls_result = inferust.Gls().fit(x, y, omega)
+    assert _all_finite(gls_result.predict([[0.0]]))
+
+    # predict also works through the DataFrame.glm() dispatch path
+    df = inferust.DataFrame()
+    df.add_column("y", count_y)
+    df.add_column("x1", x1)
+    glm_result = df.glm("y ~ x1", family="poisson")
+    assert _all_finite(glm_result.predict([[0.0]]))

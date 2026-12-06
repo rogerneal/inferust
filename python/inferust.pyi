@@ -19,6 +19,8 @@ class OlsResult:
     feature_names: list[str]
     covariance_matrix: list[list[float]]
     def summary(self) -> str: ...
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Ols:
     def __init__(
@@ -46,6 +48,7 @@ class RegularizedResult:
     l1_ratio: float
     n_iter: int
     converged: bool
+    def predict(self, x: list[list[float]]) -> list[float]: ...
 
 class Ridge:
     def __init__(
@@ -133,6 +136,7 @@ class GlsResult:
     df_resid: int
     feature_names: list[str]
     rho: float
+    def predict(self, x: list[list[float]]) -> list[float]: ...
 
 class Gls:
     def __init__(
@@ -163,6 +167,8 @@ class LogisticResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Logistic:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -179,6 +185,7 @@ class ProbitResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict_proba(self, x: list[list[float]]) -> list[float]: ...
 
 class Probit:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -196,6 +203,8 @@ class PoissonResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Poisson:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -214,6 +223,8 @@ class GammaResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class Gamma:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -232,6 +243,7 @@ class InverseGaussianResult:
     aic: float
     bic: float
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
 
 class InverseGaussian:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -515,6 +527,8 @@ class QuantileRegressionResult:
     iterations: int
     converged: bool
     feature_names: list[str]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+    def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
 
 class QuantileRegression:
     def __init__(

@@ -66,12 +66,23 @@ struct OlsResult {
     #[pyo3(get)]
     covariance_matrix: Vec<Vec<f64>>,
     summary_text: String,
+    inner: ::inferust::regression::OlsResult,
 }
 
 #[pymethods]
 impl OlsResult {
     fn summary(&self) -> String {
         self.summary_text.clone()
+    }
+
+    /// Predict the conditional mean for new predictor rows (no intercept column).
+    fn predict(&self, x: Vec<Vec<f64>>) -> Vec<f64> {
+        self.inner.predict(&x)
+    }
+
+    /// Wald confidence intervals for coefficients at the requested alpha level.
+    fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
+        self.inner.confidence_intervals(alpha).map_err(to_py_err)
     }
 
     fn __repr__(&self) -> String {
@@ -175,6 +186,15 @@ struct RegularizedResult {
     n_iter: usize,
     #[pyo3(get)]
     converged: bool,
+    inner: ::inferust::regression::RegularizedResult,
+}
+
+#[pymethods]
+impl RegularizedResult {
+    /// Predict for new predictor rows using the fitted coefficients.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
 }
 
 fn regularized_result_from_rust(
@@ -192,6 +212,7 @@ fn regularized_result_from_rust(
         l1_ratio: result.l1_ratio,
         n_iter: result.n_iter,
         converged: result.converged,
+        inner: result,
     }
 }
 
@@ -525,24 +546,34 @@ struct GlsResult {
     feature_names: Vec<String>,
     #[pyo3(get)]
     rho: f64,
+    inner: ::inferust::regression::GlsResult,
+}
+
+#[pymethods]
+impl GlsResult {
+    /// Predict for new observations.
+    fn predict(&self, x: Vec<Vec<f64>>) -> Vec<f64> {
+        self.inner.predict(&x)
+    }
 }
 
 fn gls_result_from_rust(result: ::inferust::regression::GlsResult) -> GlsResult {
     GlsResult {
-        coefficients: result.coefficients,
-        std_errors: result.std_errors,
-        t_statistics: result.t_statistics,
-        p_values: result.p_values,
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        t_statistics: result.t_statistics.clone(),
+        p_values: result.p_values.clone(),
         r_squared: result.r_squared,
         adj_r_squared: result.adj_r_squared,
         mse_resid: result.mse_resid,
-        fitted_values: result.fitted_values,
-        residuals: result.residuals,
+        fitted_values: result.fitted_values.clone(),
+        residuals: result.residuals.clone(),
         n: result.n,
         k: result.k,
         df_resid: result.df_resid,
-        feature_names: result.feature_names,
+        feature_names: result.feature_names.clone(),
         rho: result.rho,
+        inner: result,
     }
 }
 
@@ -652,6 +683,20 @@ struct LogisticResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::glm::LogisticResult,
+}
+
+#[pymethods]
+impl LogisticResult {
+    /// Predict probabilities for raw X rows, without the intercept column.
+    fn predict_proba(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict_proba(&x).map_err(to_py_err)
+    }
+
+    /// Wald confidence intervals for coefficients at the requested alpha level.
+    fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
+        self.inner.confidence_intervals(alpha).map_err(to_py_err)
+    }
 }
 
 /// Binary logistic regression (GLM with a logit link).
@@ -678,18 +723,7 @@ impl Logistic {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(LogisticResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            fitted_probabilities: result.fitted_probabilities.clone(),
-            log_likelihood: result.log_likelihood,
-            pseudo_r_squared: result.pseudo_r_squared,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(logistic_result_from_rust(result))
     }
 }
 
@@ -718,6 +752,20 @@ struct PoissonResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::glm::PoissonResult,
+}
+
+#[pymethods]
+impl PoissonResult {
+    /// Predict expected counts for raw X rows, without the intercept column.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+
+    /// Wald confidence intervals for coefficients at the requested alpha level.
+    fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
+        self.inner.confidence_intervals(alpha).map_err(to_py_err)
+    }
 }
 
 /// Poisson regression (GLM with a log link), for count outcomes.
@@ -744,19 +792,7 @@ impl Poisson {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(PoissonResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            fitted_values: result.fitted_values.clone(),
-            log_likelihood: result.log_likelihood,
-            pseudo_r_squared: result.pseudo_r_squared,
-            deviance: result.deviance,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(poisson_result_from_rust(result))
     }
 }
 
@@ -787,6 +823,20 @@ struct GammaResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::glm::GammaResult,
+}
+
+#[pymethods]
+impl GammaResult {
+    /// Predict the mean response for raw X rows, without the intercept column.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+
+    /// Wald confidence intervals for coefficients at the requested alpha level.
+    fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
+        self.inner.confidence_intervals(alpha).map_err(to_py_err)
+    }
 }
 
 /// Gamma regression (GLM with an inverse-power link by default), for
@@ -814,20 +864,7 @@ impl Gamma {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(GammaResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            fitted_values: result.fitted_values.clone(),
-            log_likelihood: result.log_likelihood,
-            pseudo_r_squared: result.pseudo_r_squared,
-            deviance: result.deviance,
-            dispersion: result.dispersion,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(gamma_result_from_rust(result))
     }
 }
 
@@ -858,6 +895,15 @@ struct InverseGaussianResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::glm::InverseGaussianResult,
+}
+
+#[pymethods]
+impl InverseGaussianResult {
+    /// Predict the mean response for raw X rows, without the intercept column.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
 }
 
 /// Inverse-Gaussian regression (GLM with a log link by default), for
@@ -885,20 +931,7 @@ impl InverseGaussian {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(InverseGaussianResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            fitted_values: result.fitted_values.clone(),
-            log_likelihood: result.log_likelihood,
-            pseudo_r_squared: result.pseudo_r_squared,
-            deviance: result.deviance,
-            dispersion: result.dispersion,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(inverse_gaussian_result_from_rust(result))
     }
 }
 
@@ -925,6 +958,15 @@ struct ProbitResult {
     bic: f64,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::discrete::ProbitResult,
+}
+
+#[pymethods]
+impl ProbitResult {
+    /// Predict probabilities for raw X rows, without the intercept column.
+    fn predict_proba(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict_proba(&x).map_err(to_py_err)
+    }
 }
 
 /// Binary probit regression (Fisher scoring).
@@ -951,18 +993,7 @@ impl Probit {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(ProbitResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            z_statistics: result.z_statistics.clone(),
-            p_values: result.p_values.clone(),
-            fitted_probabilities: result.fitted_probabilities.clone(),
-            log_likelihood: result.log_likelihood,
-            pseudo_r_squared: result.pseudo_r_squared,
-            aic: result.aic,
-            bic: result.bic,
-            feature_names: result.feature_names.clone(),
-        })
+        Ok(probit_result_from_rust(result))
     }
 }
 
@@ -1939,6 +1970,7 @@ fn ols_result_from_rust(result: ::inferust::regression::OlsResult) -> OlsResult 
         feature_names: result.feature_names.clone(),
         covariance_matrix: result.covariance_matrix.clone(),
         summary_text: result.summary(),
+        inner: result,
     }
 }
 
@@ -1955,6 +1987,7 @@ fn poisson_result_from_rust(result: ::inferust::glm::PoissonResult) -> PoissonRe
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -1972,6 +2005,7 @@ fn gamma_result_from_rust(result: ::inferust::glm::GammaResult) -> GammaResult {
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -1991,6 +2025,7 @@ fn inverse_gaussian_result_from_rust(
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -2006,6 +2041,7 @@ fn probit_result_from_rust(result: ::inferust::discrete::ProbitResult) -> Probit
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -2127,6 +2163,7 @@ fn quantile_result_from_rust(
         iterations: result.iterations,
         converged: result.converged,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 
@@ -2163,6 +2200,20 @@ struct QuantileRegressionResult {
     converged: bool,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    inner: ::inferust::regression::quantile::QuantileRegressionResult,
+}
+
+#[pymethods]
+impl QuantileRegressionResult {
+    /// Predict conditional quantiles for new predictor rows.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+
+    /// Two-sided confidence intervals for coefficients.
+    fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
+        self.inner.confidence_intervals(alpha).map_err(to_py_err)
+    }
 }
 
 /// Linear quantile regression (IRLS). `quantile=0.5` gives median regression,
@@ -2201,75 +2252,12 @@ impl QuantileRegression {
 fn glm_result_to_py(py: Python<'_>, result: RsGlmResult) -> PyResult<PyObject> {
     match result {
         RsGlmResult::Gaussian(r) => Ok(Py::new(py, ols_result_from_rust(r))?.into_any()),
-        RsGlmResult::Binomial(r) => Ok(Py::new(
-            py,
-            LogisticResult {
-                coefficients: r.coefficients.clone(),
-                std_errors: r.std_errors.clone(),
-                z_statistics: r.z_statistics.clone(),
-                p_values: r.p_values.clone(),
-                fitted_probabilities: r.fitted_probabilities.clone(),
-                log_likelihood: r.log_likelihood,
-                pseudo_r_squared: r.pseudo_r_squared,
-                aic: r.aic,
-                bic: r.bic,
-                feature_names: r.feature_names.clone(),
-            },
-        )?
-        .into_any()),
-        RsGlmResult::Poisson(r) => Ok(Py::new(
-            py,
-            PoissonResult {
-                coefficients: r.coefficients.clone(),
-                std_errors: r.std_errors.clone(),
-                z_statistics: r.z_statistics.clone(),
-                p_values: r.p_values.clone(),
-                fitted_values: r.fitted_values.clone(),
-                log_likelihood: r.log_likelihood,
-                pseudo_r_squared: r.pseudo_r_squared,
-                deviance: r.deviance,
-                aic: r.aic,
-                bic: r.bic,
-                feature_names: r.feature_names.clone(),
-            },
-        )?
-        .into_any()),
-        RsGlmResult::Gamma(r) => Ok(Py::new(
-            py,
-            GammaResult {
-                coefficients: r.coefficients.clone(),
-                std_errors: r.std_errors.clone(),
-                z_statistics: r.z_statistics.clone(),
-                p_values: r.p_values.clone(),
-                fitted_values: r.fitted_values.clone(),
-                log_likelihood: r.log_likelihood,
-                pseudo_r_squared: r.pseudo_r_squared,
-                deviance: r.deviance,
-                dispersion: r.dispersion,
-                aic: r.aic,
-                bic: r.bic,
-                feature_names: r.feature_names.clone(),
-            },
-        )?
-        .into_any()),
-        RsGlmResult::InverseGaussian(r) => Ok(Py::new(
-            py,
-            InverseGaussianResult {
-                coefficients: r.coefficients.clone(),
-                std_errors: r.std_errors.clone(),
-                z_statistics: r.z_statistics.clone(),
-                p_values: r.p_values.clone(),
-                fitted_values: r.fitted_values.clone(),
-                log_likelihood: r.log_likelihood,
-                pseudo_r_squared: r.pseudo_r_squared,
-                deviance: r.deviance,
-                dispersion: r.dispersion,
-                aic: r.aic,
-                bic: r.bic,
-                feature_names: r.feature_names.clone(),
-            },
-        )?
-        .into_any()),
+        RsGlmResult::Binomial(r) => Ok(Py::new(py, logistic_result_from_rust(r))?.into_any()),
+        RsGlmResult::Poisson(r) => Ok(Py::new(py, poisson_result_from_rust(r))?.into_any()),
+        RsGlmResult::Gamma(r) => Ok(Py::new(py, gamma_result_from_rust(r))?.into_any()),
+        RsGlmResult::InverseGaussian(r) => {
+            Ok(Py::new(py, inverse_gaussian_result_from_rust(r))?.into_any())
+        }
     }
 }
 
@@ -3969,6 +3957,7 @@ fn logistic_result_from_rust(result: ::inferust::glm::LogisticResult) -> Logisti
         aic: result.aic,
         bic: result.bic,
         feature_names: result.feature_names.clone(),
+        inner: result,
     }
 }
 

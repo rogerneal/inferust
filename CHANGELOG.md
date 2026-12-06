@@ -2,6 +2,30 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.11.0] - 2026-12-06
+
+### Added
+
+- **Post-estimation `.predict()` / `.predict_proba()` / `.confidence_intervals()`**
+  on fitted result objects that previously had none in Python: `OlsResult`,
+  `LogisticResult`, `PoissonResult`, `GammaResult`, `InverseGaussianResult`,
+  `ProbitResult`, `QuantileRegressionResult`, `RegularizedResult` (Ridge/
+  Lasso/ElasticNet), and `GlsResult` (GLS/FGLS). Predicting on new rows
+  previously required re-fitting or going through the `DataFrame` formula
+  API with a `predict` helper that didn't exist in Python either.
+
+### Fixed
+
+- **`DataFrame.glm(family="binomial"/"poisson"/"gamma"/"inverse_gaussian")`
+  dispatch** now reuses the same centralized result-conversion helpers as
+  the standalone `Logistic`/`Poisson`/`Gamma`/`InverseGaussian` classes,
+  removing duplicated struct-literal construction that would otherwise
+  have needed a fourth manual update site for every future field addition
+  (as already happened once for `OlsResult.covariance_matrix`).
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.10.0] - 2026-12-06
 
 ### Added

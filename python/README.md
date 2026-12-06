@@ -150,6 +150,11 @@ is_unstable = recursive_result.cusum_reject()
 # GLS (explicit n x n error covariance) and feasible GLS (AR(1) errors)
 gls_result = inferust.Gls().fit(x, y, omega)  # omega is a flat n*n list
 fgls_result = inferust.Fgls().fit(x, y)
+
+# Post-estimation: predict on new rows directly from a fitted result
+new_preds = ols_result.predict(new_x)
+new_probs = logistic_result.predict_proba(new_x)
+ci = ols_result.confidence_intervals(alpha=0.05)
 ```
 
 ```python
