@@ -6,9 +6,16 @@ statsmodels-style statistics library written in Rust.
 This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
 Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
 OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
-Arima, Var, and PanelOls, plus a `DataFrame` for R-style formula fitting
-(`"y ~ x1 + C(group)"`). Ships with type stubs (`.pyi`) for IDE/mypy
-support. More models will be added over time following the same pattern.
+Arima, Sarima, Sarimax, Var, Vecm, Varmax, and PanelOls, plus a `DataFrame`
+for R-style formula fitting (`"y ~ x1 + C(group)"`). Also includes the
+hypothesis-testing module (t-tests, chi-squared, ANOVA, Tukey HSD,
+multiple-testing corrections, Mann-Whitney, Kruskal-Wallis, Wilcoxon
+signed-rank, sign test, KS tests, Shapiro-Wilk, Anderson-Darling,
+Lilliefors, Wald linear-restriction tests), contingency-table statistics
+(2x2 tables, odds/risk ratios, McNemar, CMH), and regression diagnostics
+(VIF, Breusch-Pagan, White, RESET). Ships with type stubs (`.pyi`) for
+IDE/mypy support. More models will be added over time following the same
+pattern.
 
 ```python
 import inferust
@@ -65,6 +72,14 @@ result = inferust.Arima(p=1, d=0, q=1).fit(y)
 forecast = result.forecast(y, steps=5)
 var_result = inferust.Var(lags=1).fit([y1, y2])
 
+# Seasonal ARIMA, with or without exogenous regressors
+sarima_result = inferust.Sarima(p=1, d=0, q=1, ps=1, ds=0, qs=0, s=12).fit(y)
+sarimax_result = inferust.Sarimax(p=1, d=0, q=0, ps=0, ds=1, qs=0, s=12).fit(y, x)
+
+# Cointegration (VECM) and vector ARMA with exogenous regressors (VARMAX)
+vecm_result = inferust.Vecm(lags=1, rank=1).fit([y1, y2])
+varmax_result = inferust.Varmax(lags=1).fit([y1, y2], exog)
+
 # Panel fixed effects
 result = inferust.PanelOls().fit_entity_fe(x, y, entities)
 
@@ -74,6 +89,29 @@ df.add_column("y", y)
 df.add_column("x1", x1)
 result = df.ols("y ~ x1")
 result = df.glm("y ~ x1", family="poisson")
+```
+
+```python
+import inferust
+
+# Hypothesis tests
+inferust.ttest_two_sample(a, b)
+inferust.chisq_independence(table)
+inferust.mann_whitney(a, b)
+inferust.anova_one_way([group1, group2, group3])
+inferust.tukey_hsd([group1, group2, group3])
+inferust.multicomp_adjust(p_values, alpha=0.05, method="holm")
+inferust.wald_linear(beta, cov, r, q)
+
+# Contingency tables
+inferust.table2x2([[a, b], [c, d]])
+inferust.mcnemar([[a, b], [c, d]])
+inferust.cochran_mantel_haenszel(strata)
+
+# Regression diagnostics
+inferust.variance_inflation_factors(x)
+inferust.breusch_pagan(residuals, x)
+inferust.reset_test(y, x, powers=[2, 3])
 ```
 
 ## Building from source
