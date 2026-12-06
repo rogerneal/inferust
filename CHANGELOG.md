@@ -2,6 +2,32 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.5.0] - 2026-12-06
+
+### Added
+
+- **`MiceImputer`** - mean imputation and chained-equations (MICE-style)
+  imputation for matrices with missing cells (`.mean_impute(data)`,
+  `.fit_transform(data)`), where missing cells are `None`.
+- **`PropensityScore`** and **`balance_diagnostics`** - propensity-score
+  fitting, inverse-probability-weighted ATE/ATT estimation (`.ipw`), and
+  standardized mean-difference covariate balance diagnostics.
+- **Evaluation metrics** - `regression_metrics` (MAE/MSE/RMSE/MAPE/R²),
+  `confusion_matrix`, and `bootstrap_mean_interval`.
+- **`RobustLinearModel`** - Huber robust linear regression via IRLS, with
+  sandwich standard errors.
+- **Correlation** - `pearson`, `spearman`, and `correlation_matrix`.
+- **`describe`** - descriptive statistics (mean, std, variance, quartiles,
+  skewness, excess kurtosis).
+- **`ExponentialSmoothing`** - Holt-Winters exponential smoothing (SES,
+  Holt's linear trend, and seasonal variants), with `.forecast(steps)`.
+- **`seasonal_decompose`** and **`Stl`** - classical and STL seasonal
+  decomposition.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.4.0] - 2026-12-06
 
 ### Added

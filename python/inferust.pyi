@@ -722,3 +722,153 @@ class PcaResult:
     def transform(self, x: list[list[float]], components: int) -> list[list[float]]: ...
 
 def pca(x: list[list[float]]) -> PcaResult: ...
+
+class ImputationResult:
+    data: list[list[float]]
+    column_means: list[float]
+    imputed_cells: int
+
+class MiceImputer:
+    def __init__(self, iterations: int = 5) -> None: ...
+    def mean_impute(self, data: list[list[Optional[float]]]) -> ImputationResult: ...
+    def fit_transform(self, data: list[list[Optional[float]]]) -> ImputationResult: ...
+
+class IpwResult:
+    ate: float
+    att: float
+    treated_mean: float
+    control_mean: float
+    propensity_scores: list[float]
+    propensity_model: LogisticResult
+
+class BalanceDiagnostic:
+    column: int
+    treated_mean: float
+    control_mean: float
+    standardized_mean_difference: float
+
+class PropensityScore:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit(self, x: list[list[float]], treatment: list[float]) -> LogisticResult: ...
+    def ipw(
+        self, x: list[list[float]], treatment: list[float], outcome: list[float]
+    ) -> IpwResult: ...
+
+def balance_diagnostics(
+    x: list[list[float]], treatment: list[float]
+) -> list[BalanceDiagnostic]: ...
+
+class RegressionMetricsResult:
+    mae: float
+    mse: float
+    rmse: float
+    mape: float
+    r_squared: float
+
+def regression_metrics(y_true: list[float], y_pred: list[float]) -> RegressionMetricsResult: ...
+
+class ConfusionMatrixResult:
+    threshold: float
+    true_positives: int
+    false_positives: int
+    true_negatives: int
+    false_negatives: int
+
+def confusion_matrix(
+    y_true: list[float], probabilities: list[float], threshold: float
+) -> ConfusionMatrixResult: ...
+
+class BootstrapIntervalResult:
+    estimate: float
+    lower: float
+    upper: float
+
+def bootstrap_mean_interval(
+    data: list[float], resamples: int, alpha: float
+) -> BootstrapIntervalResult: ...
+
+class RobustLinearResult:
+    fit: OlsResult
+    weights: list[float]
+    iterations: int
+    robust_std_errors: list[float]
+    robust_t_statistics: list[float]
+    robust_p_values: list[float]
+
+class RobustLinearModel:
+    def __init__(
+        self,
+        tuning: float = 1.345,
+        max_iter: int = 50,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RobustLinearResult: ...
+
+def pearson(x: list[float], y: list[float]) -> float: ...
+def spearman(x: list[float], y: list[float]) -> float: ...
+def correlation_matrix(variables: list[list[float]]) -> list[list[float]]: ...
+
+class Summary:
+    n: int
+    mean: float
+    std: float
+    variance: float
+    min: float
+    max: float
+    median: float
+    q1: float
+    q3: float
+    skewness: float
+    kurtosis: float
+
+def describe(data: list[float]) -> Summary: ...
+
+class ExponentialSmoothingResult:
+    alpha: float
+    beta: float
+    gamma: float
+    phi: float
+    level: float
+    trend: float
+    season: list[float]
+    fitted_values: list[float]
+    residuals: list[float]
+    sse: float
+    aic: float
+    bic: float
+    n: int
+    def forecast(self, steps: int) -> list[float]: ...
+
+class ExponentialSmoothing:
+    def __init__(self) -> None: ...
+    def with_trend(self) -> None: ...
+    def damped(self, damped: bool) -> None: ...
+    def with_seasonal(self, kind: str, period: int) -> None: ...
+    def smoothing_level(self, alpha: Optional[float] = None) -> None: ...
+    def smoothing_trend(self, beta: Optional[float] = None) -> None: ...
+    def smoothing_seasonal(self, gamma: Optional[float] = None) -> None: ...
+    def damping_trend(self, phi: Optional[float] = None) -> None: ...
+    def fit(self, y: list[float]) -> ExponentialSmoothingResult: ...
+
+class DecompositionResult:
+    observed: list[float]
+    trend: list[float]
+    seasonal: list[float]
+    resid: list[float]
+    period: int
+
+def seasonal_decompose(
+    y: list[float], period: int, model: str = "additive"
+) -> DecompositionResult: ...
+
+class StlResult:
+    observed: list[float]
+    trend: list[float]
+    seasonal: list[float]
+    resid: list[float]
+    weights: list[float]
+    period: int
+
+class Stl:
+    def __init__(self, period: int, robust: bool = False) -> None: ...
+    def fit(self, y: list[float]) -> StlResult: ...

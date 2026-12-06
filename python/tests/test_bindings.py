@@ -291,3 +291,70 @@ def test_gam_iv_statespace_manova_pca():
     assert len(pca_result.components) == 2
     transformed = pca_result.transform(pts, 1)
     assert len(transformed) == 20 and len(transformed[0]) == 1
+
+
+def test_imputation_treatment_evaluation_robust_correlation_descriptive_smoothing():
+    data = [
+        [1.0, 2.0, 3.0],
+        [2.0, None, 5.0],
+        [3.0, 6.0, 9.0],
+        [4.0, None, 11.0],
+        [5.0, 10.0, 15.0],
+    ]
+    mice = inferust.MiceImputer(iterations=2)
+    assert mice.mean_impute(data).imputed_cells == 2
+    fit_result = mice.fit_transform(data)
+    assert fit_result.imputed_cells == 2
+    assert all(math.isfinite(v) for row in fit_result.data for v in row)
+
+    x = [[i / 10.0] for i in range(40)]
+    treatment = [1.0 if (i % 3 == 0 or i > 25) else 0.0 for i in range(40)]
+    outcome = [1.0 + 0.2 * x[i][0] + 2.0 * treatment[i] for i in range(40)]
+    ipw = inferust.PropensityScore().ipw(x, treatment, outcome)
+    assert ipw.ate > 1.0
+    assert len(ipw.propensity_scores) == 40
+
+    balance = inferust.balance_diagnostics(
+        [[0.0], [1.0], [3.0], [4.0]], [0.0, 0.0, 1.0, 1.0]
+    )
+    assert balance[0].standardized_mean_difference > 1.0
+
+    y_true = [1.0, 2.0, 3.0, 4.0, 5.0]
+    y_pred = [1.1, 1.9, 3.2, 3.8, 5.1]
+    assert inferust.regression_metrics(y_true, y_pred).r_squared > 0.9
+    cm = inferust.confusion_matrix(
+        [0.0, 1.0, 0.0, 1.0, 0.0], [0.1, 0.9, 0.4, 0.8, 0.3], 0.5
+    )
+    assert cm.true_positives == 2
+    boot = inferust.bootstrap_mean_interval([1.0, 2.0, 3.0, 4.0, 5.0], 200, 0.05)
+    assert boot.lower < boot.estimate < boot.upper
+
+    x3 = [[1.0], [2.0], [3.0], [4.0], [5.0], [6.0]]
+    y3 = [2.0, 4.1, 6.0, 8.2, 10.0, 40.0]
+    robust = inferust.RobustLinearModel().fit(x3, y3)
+    assert robust.weights[5] < 1.0
+
+    a = [1.0, 2.0, 3.0, 4.0, 5.0]
+    b = [2.0, 4.0, 5.0, 4.0, 5.0]
+    assert inferust.pearson(a, b) > 0
+    assert inferust.spearman(a, b) > 0
+    assert len(inferust.correlation_matrix([a, b])) == 2
+
+    summary = inferust.describe([1.0, 2.0, 3.0, 4.0, 5.0, 100.0])
+    assert summary.n == 6
+
+    y_es = [
+        100.0 + 2.0 * t + 15.0 * math.sin(2 * math.pi * (t % 12) / 12.0)
+        for t in range(48)
+    ]
+    es = inferust.ExponentialSmoothing()
+    es.with_trend()
+    es.with_seasonal("additive", 12)
+    es_result = es.fit(y_es)
+    assert len(es_result.forecast(12)) == 12
+
+    y_sd = [10.0 + 0.2 * t + 3.0 * abs((t % 12) - 5.5) for t in range(48)]
+    decomp = inferust.seasonal_decompose(y_sd, 12, "additive")
+    assert len(decomp.seasonal) == 48
+    stl_result = inferust.Stl(period=12).fit(y_sd)
+    assert len(stl_result.trend) == 48

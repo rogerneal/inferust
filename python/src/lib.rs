@@ -2943,6 +2943,656 @@ fn pca(x: Vec<Vec<f64>>) -> PyResult<PcaResult> {
         .map_err(to_py_err)
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// Imputation: MICE
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct ImputationResult {
+    #[pyo3(get)]
+    data: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    column_means: Vec<f64>,
+    #[pyo3(get)]
+    imputed_cells: usize,
+}
+
+fn imputation_result_from_rust(r: ::inferust::imputation::ImputationResult) -> ImputationResult {
+    ImputationResult {
+        data: r.data,
+        column_means: r.column_means,
+        imputed_cells: r.imputed_cells,
+    }
+}
+
+fn to_option_matrix(data: Vec<Vec<Option<f64>>>) -> Vec<Vec<Option<f64>>> {
+    data
+}
+
+fn logistic_result_from_rust(result: ::inferust::glm::LogisticResult) -> LogisticResult {
+    LogisticResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_probabilities: result.fitted_probabilities.clone(),
+        log_likelihood: result.log_likelihood,
+        pseudo_r_squared: result.pseudo_r_squared,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+/// Chained-equations imputer using linear regressions with mean-imputation fallback.
+///
+/// Missing cells are represented as `None` in the input matrix.
+#[pyclass(module = "inferust")]
+struct MiceImputer {
+    iterations: usize,
+}
+
+#[pymethods]
+impl MiceImputer {
+    #[new]
+    #[pyo3(signature = (iterations=5))]
+    fn new(iterations: usize) -> Self {
+        MiceImputer { iterations }
+    }
+
+    fn mean_impute(&self, data: Vec<Vec<Option<f64>>>) -> PyResult<ImputationResult> {
+        let data = to_option_matrix(data);
+        ::inferust::imputation::MiceImputer::new()
+            .mean_impute(&data)
+            .map(imputation_result_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn fit_transform(&self, data: Vec<Vec<Option<f64>>>) -> PyResult<ImputationResult> {
+        let data = to_option_matrix(data);
+        ::inferust::imputation::MiceImputer::new()
+            .iterations(self.iterations)
+            .fit_transform(&data)
+            .map(imputation_result_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Treatment: propensity scores, IPW, balance diagnostics
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct IpwResult {
+    #[pyo3(get)]
+    ate: f64,
+    #[pyo3(get)]
+    att: f64,
+    #[pyo3(get)]
+    treated_mean: f64,
+    #[pyo3(get)]
+    control_mean: f64,
+    #[pyo3(get)]
+    propensity_scores: Vec<f64>,
+    #[pyo3(get)]
+    propensity_model: Py<LogisticResult>,
+}
+
+#[pyclass(module = "inferust")]
+struct BalanceDiagnostic {
+    #[pyo3(get)]
+    column: usize,
+    #[pyo3(get)]
+    treated_mean: f64,
+    #[pyo3(get)]
+    control_mean: f64,
+    #[pyo3(get)]
+    standardized_mean_difference: f64,
+}
+
+/// Propensity-score treatment-effect workflow.
+///
+/// >>> import inferust
+/// >>> model = inferust.PropensityScore()
+/// >>> result = model.ipw(x, treatment, outcome)
+#[pyclass(module = "inferust")]
+#[derive(Default)]
+struct PropensityScore {
+    feature_names: Vec<String>,
+}
+
+#[pymethods]
+impl PropensityScore {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        PropensityScore {
+            feature_names: feature_names.unwrap_or_default(),
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, treatment: Vec<f64>) -> PyResult<LogisticResult> {
+        ::inferust::treatment::PropensityScore::new()
+            .with_feature_names(self.feature_names.clone())
+            .fit(&x, &treatment)
+            .map(logistic_result_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn ipw(
+        &self,
+        py: Python<'_>,
+        x: Vec<Vec<f64>>,
+        treatment: Vec<f64>,
+        outcome: Vec<f64>,
+    ) -> PyResult<IpwResult> {
+        let result = ::inferust::treatment::PropensityScore::new()
+            .with_feature_names(self.feature_names.clone())
+            .ipw(&x, &treatment, &outcome)
+            .map_err(to_py_err)?;
+        Ok(IpwResult {
+            ate: result.ate,
+            att: result.att,
+            treated_mean: result.treated_mean,
+            control_mean: result.control_mean,
+            propensity_scores: result.propensity_scores,
+            propensity_model: Py::new(py, logistic_result_from_rust(result.propensity_model))?,
+        })
+    }
+}
+
+/// Standardized mean-difference diagnostics for raw covariate balance.
+#[pyfunction]
+fn balance_diagnostics(x: Vec<Vec<f64>>, treatment: Vec<f64>) -> PyResult<Vec<BalanceDiagnostic>> {
+    ::inferust::treatment::balance_diagnostics(&x, &treatment)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| BalanceDiagnostic {
+                    column: r.column,
+                    treated_mean: r.treated_mean,
+                    control_mean: r.control_mean,
+                    standardized_mean_difference: r.standardized_mean_difference,
+                })
+                .collect()
+        })
+        .map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Evaluation: regression/classification metrics, bootstrap intervals
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct RegressionMetricsResult {
+    #[pyo3(get)]
+    mae: f64,
+    #[pyo3(get)]
+    mse: f64,
+    #[pyo3(get)]
+    rmse: f64,
+    #[pyo3(get)]
+    mape: f64,
+    #[pyo3(get)]
+    r_squared: f64,
+}
+
+#[pyfunction]
+fn regression_metrics(y_true: Vec<f64>, y_pred: Vec<f64>) -> PyResult<RegressionMetricsResult> {
+    ::inferust::evaluation::regression_metrics(&y_true, &y_pred)
+        .map(|r| RegressionMetricsResult {
+            mae: r.mae,
+            mse: r.mse,
+            rmse: r.rmse,
+            mape: r.mape,
+            r_squared: r.r_squared,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct ConfusionMatrixResult {
+    #[pyo3(get)]
+    threshold: f64,
+    #[pyo3(get)]
+    true_positives: usize,
+    #[pyo3(get)]
+    false_positives: usize,
+    #[pyo3(get)]
+    true_negatives: usize,
+    #[pyo3(get)]
+    false_negatives: usize,
+}
+
+#[pyfunction]
+fn confusion_matrix(
+    y_true: Vec<f64>,
+    probabilities: Vec<f64>,
+    threshold: f64,
+) -> PyResult<ConfusionMatrixResult> {
+    ::inferust::evaluation::confusion_matrix(&y_true, &probabilities, threshold)
+        .map(|r| ConfusionMatrixResult {
+            threshold: r.threshold,
+            true_positives: r.true_positives,
+            false_positives: r.false_positives,
+            true_negatives: r.true_negatives,
+            false_negatives: r.false_negatives,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct BootstrapIntervalResult {
+    #[pyo3(get)]
+    estimate: f64,
+    #[pyo3(get)]
+    lower: f64,
+    #[pyo3(get)]
+    upper: f64,
+}
+
+#[pyfunction]
+fn bootstrap_mean_interval(
+    data: Vec<f64>,
+    resamples: usize,
+    alpha: f64,
+) -> PyResult<BootstrapIntervalResult> {
+    ::inferust::evaluation::bootstrap_mean_interval(&data, resamples, alpha)
+        .map(|r| BootstrapIntervalResult {
+            estimate: r.estimate,
+            lower: r.lower,
+            upper: r.upper,
+        })
+        .map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Robust regression (Huber M-estimator)
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct RobustLinearResult {
+    #[pyo3(get)]
+    fit: Py<OlsResult>,
+    #[pyo3(get)]
+    weights: Vec<f64>,
+    #[pyo3(get)]
+    iterations: usize,
+    #[pyo3(get)]
+    robust_std_errors: Vec<f64>,
+    #[pyo3(get)]
+    robust_t_statistics: Vec<f64>,
+    #[pyo3(get)]
+    robust_p_values: Vec<f64>,
+}
+
+/// Huber robust linear regression via iteratively reweighted least squares.
+///
+/// >>> import inferust
+/// >>> model = inferust.RobustLinearModel(tuning=1.345)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct RobustLinearModel {
+    tuning: f64,
+    max_iter: usize,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl RobustLinearModel {
+    #[new]
+    #[pyo3(signature = (tuning=1.345, max_iter=50, feature_names=None))]
+    fn new(tuning: f64, max_iter: usize, feature_names: Option<Vec<String>>) -> Self {
+        RobustLinearModel {
+            tuning,
+            max_iter,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, py: Python<'_>, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RobustLinearResult> {
+        let mut model = ::inferust::robust::RobustLinearModel::new()
+            .with_norm(::inferust::robust::RobustNorm::Huber {
+                tuning: self.tuning,
+            })
+            .max_iter(self.max_iter);
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(RobustLinearResult {
+            fit: Py::new(py, ols_result_from_rust(result.fit))?,
+            weights: result.weights,
+            iterations: result.iterations,
+            robust_std_errors: result.robust_std_errors,
+            robust_t_statistics: result.robust_t_statistics,
+            robust_p_values: result.robust_p_values,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Correlation
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyfunction]
+fn pearson(x: Vec<f64>, y: Vec<f64>) -> PyResult<f64> {
+    ::inferust::correlation::pearson(&x, &y).map_err(to_py_err)
+}
+
+#[pyfunction]
+fn spearman(x: Vec<f64>, y: Vec<f64>) -> PyResult<f64> {
+    ::inferust::correlation::spearman(&x, &y).map_err(to_py_err)
+}
+
+#[pyfunction]
+fn correlation_matrix(variables: Vec<Vec<f64>>) -> PyResult<Vec<Vec<f64>>> {
+    ::inferust::correlation::correlation_matrix(&variables).map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Descriptive statistics
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct Summary {
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    mean: f64,
+    #[pyo3(get)]
+    std: f64,
+    #[pyo3(get)]
+    variance: f64,
+    #[pyo3(get)]
+    min: f64,
+    #[pyo3(get)]
+    max: f64,
+    #[pyo3(get)]
+    median: f64,
+    #[pyo3(get)]
+    q1: f64,
+    #[pyo3(get)]
+    q3: f64,
+    #[pyo3(get)]
+    skewness: f64,
+    #[pyo3(get)]
+    kurtosis: f64,
+}
+
+#[pyfunction]
+fn describe(data: Vec<f64>) -> PyResult<Summary> {
+    ::inferust::descriptive::Summary::new(&data)
+        .map(|r| Summary {
+            n: r.n,
+            mean: r.mean,
+            std: r.std,
+            variance: r.variance,
+            min: r.min,
+            max: r.max,
+            median: r.median,
+            q1: r.q1,
+            q3: r.q3,
+            skewness: r.skewness,
+            kurtosis: r.kurtosis,
+        })
+        .map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Exponential smoothing (SES / Holt / Holt-Winters)
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct ExponentialSmoothingResult {
+    #[pyo3(get)]
+    alpha: f64,
+    #[pyo3(get)]
+    beta: f64,
+    #[pyo3(get)]
+    gamma: f64,
+    #[pyo3(get)]
+    phi: f64,
+    #[pyo3(get)]
+    level: f64,
+    #[pyo3(get)]
+    trend: f64,
+    #[pyo3(get)]
+    season: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    sse: f64,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+    #[pyo3(get)]
+    n: usize,
+    inner: ::inferust::smoothing::ExponentialSmoothingResult,
+}
+
+#[pymethods]
+impl ExponentialSmoothingResult {
+    fn forecast(&self, steps: usize) -> PyResult<Vec<f64>> {
+        self.inner.forecast(steps).map_err(to_py_err)
+    }
+}
+
+fn exp_smoothing_result_from_rust(
+    r: ::inferust::smoothing::ExponentialSmoothingResult,
+) -> ExponentialSmoothingResult {
+    ExponentialSmoothingResult {
+        alpha: r.alpha,
+        beta: r.beta,
+        gamma: r.gamma,
+        phi: r.phi,
+        level: r.level,
+        trend: r.trend,
+        season: r.season.clone(),
+        fitted_values: r.fitted_values.clone(),
+        residuals: r.residuals.clone(),
+        sse: r.sse,
+        aic: r.aic,
+        bic: r.bic,
+        n: r.n,
+        inner: r,
+    }
+}
+
+fn seasonal_component_from_str(s: &str) -> PyResult<::inferust::smoothing::SeasonalComponent> {
+    match s {
+        "none" => Ok(::inferust::smoothing::SeasonalComponent::None),
+        "additive" => Ok(::inferust::smoothing::SeasonalComponent::Additive),
+        "multiplicative" => Ok(::inferust::smoothing::SeasonalComponent::Multiplicative),
+        other => Err(to_py_err(format!(
+            "unknown seasonal component '{other}' (expected 'none', 'additive', or 'multiplicative')"
+        ))),
+    }
+}
+
+/// Holt-Winters exponential smoothing (SES / Holt / Holt-Winters).
+///
+/// >>> import inferust
+/// >>> model = inferust.ExponentialSmoothing()
+/// >>> model.with_trend()
+/// >>> model.with_seasonal("additive", 12)
+/// >>> result = model.fit(y)
+/// >>> result.forecast(12)
+#[pyclass(module = "inferust")]
+#[derive(Default)]
+struct ExponentialSmoothing {
+    trend: bool,
+    damped: bool,
+    seasonal: Option<(String, usize)>,
+    alpha: Option<f64>,
+    beta: Option<f64>,
+    gamma: Option<f64>,
+    phi: Option<f64>,
+}
+
+#[pymethods]
+impl ExponentialSmoothing {
+    #[new]
+    fn new() -> Self {
+        ExponentialSmoothing::default()
+    }
+
+    fn with_trend(&mut self) {
+        self.trend = true;
+    }
+
+    fn damped(&mut self, damped: bool) {
+        self.damped = damped;
+    }
+
+    fn with_seasonal(&mut self, kind: String, period: usize) {
+        self.seasonal = Some((kind, period));
+    }
+
+    #[pyo3(signature = (alpha=None))]
+    fn smoothing_level(&mut self, alpha: Option<f64>) {
+        self.alpha = alpha;
+    }
+
+    #[pyo3(signature = (beta=None))]
+    fn smoothing_trend(&mut self, beta: Option<f64>) {
+        self.beta = beta;
+    }
+
+    #[pyo3(signature = (gamma=None))]
+    fn smoothing_seasonal(&mut self, gamma: Option<f64>) {
+        self.gamma = gamma;
+    }
+
+    #[pyo3(signature = (phi=None))]
+    fn damping_trend(&mut self, phi: Option<f64>) {
+        self.phi = phi;
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<ExponentialSmoothingResult> {
+        let mut model = ::inferust::smoothing::ExponentialSmoothing::new();
+        if self.trend {
+            model = model.with_trend(::inferust::smoothing::TrendComponent::Additive);
+        }
+        model = model.damped(self.damped);
+        if let Some((kind, period)) = &self.seasonal {
+            model = model.with_seasonal(seasonal_component_from_str(kind)?, *period);
+        }
+        if let Some(a) = self.alpha {
+            model = model.smoothing_level(a);
+        }
+        if let Some(b) = self.beta {
+            model = model.smoothing_trend(b);
+        }
+        if let Some(g) = self.gamma {
+            model = model.smoothing_seasonal(g);
+        }
+        if let Some(p) = self.phi {
+            model = model.damping_trend(p);
+        }
+        model
+            .fit(&y)
+            .map(exp_smoothing_result_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Seasonal decomposition
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct DecompositionResult {
+    #[pyo3(get)]
+    observed: Vec<f64>,
+    #[pyo3(get)]
+    trend: Vec<f64>,
+    #[pyo3(get)]
+    seasonal: Vec<f64>,
+    #[pyo3(get)]
+    resid: Vec<f64>,
+    #[pyo3(get)]
+    period: usize,
+}
+
+/// Classical seasonal decomposition via centered moving averages.
+///
+/// `model` is `"additive"` or `"multiplicative"`.
+#[pyfunction]
+#[pyo3(signature = (y, period, model="additive"))]
+fn seasonal_decompose(y: Vec<f64>, period: usize, model: &str) -> PyResult<DecompositionResult> {
+    let model = match model {
+        "additive" => ::inferust::seasonal::DecompositionModel::Additive,
+        "multiplicative" => ::inferust::seasonal::DecompositionModel::Multiplicative,
+        other => {
+            return Err(to_py_err(format!(
+                "unknown model '{other}' (expected 'additive' or 'multiplicative')"
+            )))
+        }
+    };
+    ::inferust::seasonal::seasonal_decompose(&y, period, model)
+        .map(|r| DecompositionResult {
+            observed: r.observed,
+            trend: r.trend,
+            seasonal: r.seasonal,
+            resid: r.resid,
+            period: r.period,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct StlResult {
+    #[pyo3(get)]
+    observed: Vec<f64>,
+    #[pyo3(get)]
+    trend: Vec<f64>,
+    #[pyo3(get)]
+    seasonal: Vec<f64>,
+    #[pyo3(get)]
+    resid: Vec<f64>,
+    #[pyo3(get)]
+    weights: Vec<f64>,
+    #[pyo3(get)]
+    period: usize,
+}
+
+/// Season-Trend decomposition using Loess (STL).
+///
+/// >>> import inferust
+/// >>> result = inferust.Stl(period=12).fit(y)
+#[pyclass(module = "inferust")]
+struct Stl {
+    period: usize,
+    robust: bool,
+}
+
+#[pymethods]
+impl Stl {
+    #[new]
+    #[pyo3(signature = (period, robust=false))]
+    fn new(period: usize, robust: bool) -> Self {
+        Stl { period, robust }
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<StlResult> {
+        ::inferust::seasonal::Stl::new(self.period)
+            .robust(self.robust)
+            .fit(&y)
+            .map(|r| StlResult {
+                observed: r.observed,
+                trend: r.trend,
+                seasonal: r.seasonal,
+                resid: r.resid,
+                weights: r.weights,
+                period: r.period,
+            })
+            .map_err(to_py_err)
+    }
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -3048,5 +3698,30 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PcaResult>()?;
     m.add_function(wrap_pyfunction!(one_way_manova, m)?)?;
     m.add_function(wrap_pyfunction!(pca, m)?)?;
+    m.add_class::<ImputationResult>()?;
+    m.add_class::<MiceImputer>()?;
+    m.add_class::<IpwResult>()?;
+    m.add_class::<BalanceDiagnostic>()?;
+    m.add_class::<PropensityScore>()?;
+    m.add_function(wrap_pyfunction!(balance_diagnostics, m)?)?;
+    m.add_class::<RegressionMetricsResult>()?;
+    m.add_function(wrap_pyfunction!(regression_metrics, m)?)?;
+    m.add_class::<ConfusionMatrixResult>()?;
+    m.add_function(wrap_pyfunction!(confusion_matrix, m)?)?;
+    m.add_class::<BootstrapIntervalResult>()?;
+    m.add_function(wrap_pyfunction!(bootstrap_mean_interval, m)?)?;
+    m.add_class::<RobustLinearResult>()?;
+    m.add_class::<RobustLinearModel>()?;
+    m.add_function(wrap_pyfunction!(pearson, m)?)?;
+    m.add_function(wrap_pyfunction!(spearman, m)?)?;
+    m.add_function(wrap_pyfunction!(correlation_matrix, m)?)?;
+    m.add_class::<Summary>()?;
+    m.add_function(wrap_pyfunction!(describe, m)?)?;
+    m.add_class::<ExponentialSmoothingResult>()?;
+    m.add_class::<ExponentialSmoothing>()?;
+    m.add_class::<DecompositionResult>()?;
+    m.add_function(wrap_pyfunction!(seasonal_decompose, m)?)?;
+    m.add_class::<StlResult>()?;
+    m.add_class::<Stl>()?;
     Ok(())
 }

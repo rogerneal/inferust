@@ -6,16 +6,20 @@ statsmodels-style statistics library written in Rust.
 This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
 Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
 OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
-Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel, and
-PanelOls, plus a `DataFrame` for R-style formula fitting
+Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
+RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer,
+and PanelOls, plus a `DataFrame` for R-style formula fitting
 (`"y ~ x1 + C(group)"`). Also includes the hypothesis-testing module
 (t-tests, chi-squared, ANOVA, Tukey HSD, multiple-testing corrections,
 Mann-Whitney, Kruskal-Wallis, Wilcoxon signed-rank, sign test, KS tests,
 Shapiro-Wilk, Anderson-Darling, Lilliefors, Wald linear-restriction tests),
 contingency-table statistics (2x2 tables, odds/risk ratios, McNemar, CMH),
-regression diagnostics (VIF, Breusch-Pagan, White, RESET), and MANOVA/PCA.
-Ships with type stubs (`.pyi`) for IDE/mypy support. More models will be
-added over time following the same pattern.
+regression diagnostics (VIF, Breusch-Pagan, White, RESET), MANOVA/PCA,
+seasonal decomposition (classical and STL), evaluation metrics
+(regression/classification, bootstrap intervals), correlation (Pearson,
+Spearman, correlation matrices), descriptive statistics, and MICE-style
+imputation. Ships with type stubs (`.pyi`) for IDE/mypy support. More
+models will be added over time following the same pattern.
 
 ```python
 import inferust
