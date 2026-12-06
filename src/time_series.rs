@@ -1205,14 +1205,26 @@ fn cholesky_lower(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
 }
 
 fn companion_matrix(result: &VarResult) -> DMatrix<f64> {
-    let k = result.k;
-    let p = result.lags;
+    companion_matrix_from_ar_coefficients(&result.coefficients, result.k, result.lags)
+}
+
+/// Build the `k*p x k*p` VAR(p) companion matrix from `[intercept, AR
+/// lags...]`-style coefficient rows, ignoring any columns past the AR block
+/// (e.g. exogenous regressors in [`VarmaxResult`]). Shared by
+/// [`VarResult::forecast_with_ci`] and [`VarmaxResult::forecast_with_ci`]:
+/// in both, future exogenous inputs are deterministic, so the Ψ-weight
+/// recursion that drives forecast variance only depends on the AR block.
+fn companion_matrix_from_ar_coefficients(
+    coefficients: &[Vec<f64>],
+    k: usize,
+    p: usize,
+) -> DMatrix<f64> {
     let n = k * p;
     let mut mat = DMatrix::zeros(n, n);
     for i in 0..k {
         for j in 0..k * p {
-            if j + 1 < result.coefficients[i].len() {
-                mat[(i, j)] = result.coefficients[i][j + 1];
+            if j + 1 < coefficients[i].len() {
+                mat[(i, j)] = coefficients[i][j + 1];
             }
         }
     }
@@ -4152,6 +4164,75 @@ impl VarmaxResult {
         }
         Ok(out)
     }
+
+    /// Forecast each variable with standard errors and `1 - alpha`
+    /// confidence intervals, for the plain (no-MA) OLS-fit path only.
+    ///
+    /// Uses the same Ψ-weight / companion-matrix-power approach as
+    /// [`VarResult::forecast_with_ci`], generalized to ignore the exogenous
+    /// columns (future exogenous values are treated as deterministic, not
+    /// contributing to forecast variance, matching how other `inferust`
+    /// forecast intervals with known future regressors are computed).
+    ///
+    /// Returns an error for a model fit with `.with_ma(q)` (`ma_lags > 0`):
+    /// its exact-MLE Kalman filter has its own forecast-variance recursion
+    /// that this companion-matrix approach does not reproduce, and no
+    /// binding exists yet to expose it.
+    pub fn forecast_with_ci(
+        &self,
+        history: &[Vec<f64>],
+        exog_future: &[Vec<f64>],
+        alpha: f64,
+    ) -> Result<Vec<ForecastResult>> {
+        if self.ma_lags > 0 {
+            return Err(InferustError::InvalidInput(
+                "forecast_with_ci is not yet supported for VARMAX models fit with .with_ma(q); \
+                 only the plain (no-MA) OLS-fit path is supported"
+                    .into(),
+            ));
+        }
+        let means = self.forecast(history, exog_future)?;
+        let k = self.k;
+        let steps = exog_future.len();
+        let df = (self.n as f64 - (k * self.lags + self.k_x + 1) as f64).max(1.0);
+        let mut sigma_u = DMatrix::zeros(k, k);
+        for i in 0..k {
+            for j in 0..k {
+                sigma_u[(i, j)] = (0..self.residuals[i].len())
+                    .map(|t| self.residuals[i][t] * self.residuals[j][t])
+                    .sum::<f64>()
+                    / df;
+            }
+        }
+        let companion = companion_matrix_from_ar_coefficients(&self.coefficients, k, self.lags);
+        let dim = companion.nrows();
+
+        let mut a_power = DMatrix::<f64>::identity(dim, dim);
+        let mut mse = DMatrix::<f64>::zeros(k, k);
+        let mut se_per_var: Vec<Vec<f64>> = vec![Vec::with_capacity(steps); k];
+        for _h in 0..steps {
+            let psi_i = a_power.view((0, 0), (k, k)).into_owned();
+            mse += &psi_i * &sigma_u * psi_i.transpose();
+            for (var, se_vec) in se_per_var.iter_mut().enumerate() {
+                se_vec.push(mse[(var, var)].max(0.0).sqrt());
+            }
+            a_power = &a_power * &companion;
+        }
+
+        let mut out = Vec::with_capacity(k);
+        for (var, mean) in means.into_iter().enumerate() {
+            let se = se_per_var[var].clone();
+            let (lower, upper, _) = interval_bounds(&mean, &se, alpha)?;
+            out.push(ForecastResult {
+                mean,
+                se,
+                lower,
+                upper,
+                alpha,
+            });
+        }
+        Ok(out)
+    }
 }
 
 // ── Forecast confidence intervals ─────────────────────────────────────────────
@@ -4567,5 +4648,51 @@ mod vecm_varmax_tests {
             .unwrap();
         assert_eq!(fcast.len(), 2);
         assert_eq!(fcast[0].len(), 3);
+    }
+
+    #[test]
+    fn varmax_forecast_with_ci_matches_forecast_mean() {
+        let y1: Vec<f64> = (0..40)
+            .map(|i| (i as f64 * 0.2).sin() + i as f64 * 0.1)
+            .collect();
+        let y2: Vec<f64> = (0..40)
+            .map(|i| (i as f64 * 0.3).cos() + i as f64 * 0.05)
+            .collect();
+        let x: Vec<Vec<f64>> = (0..40).map(|i| vec![(i % 4) as f64]).collect();
+        let res = Varmax::new(1).fit(&[y1.clone(), y2.clone()], &x).unwrap();
+        let history = vec![y1[y1.len() - 1..].to_vec(), y2[y2.len() - 1..].to_vec()];
+        let future_exog: Vec<Vec<f64>> = (0..5).map(|i| vec![(i % 4) as f64]).collect();
+
+        let mean_only = res.forecast(&history, &future_exog).unwrap();
+        let with_ci = res.forecast_with_ci(&history, &future_exog, 0.05).unwrap();
+        assert_eq!(with_ci.len(), 2);
+        for (var, fc) in with_ci.iter().enumerate() {
+            assert_eq!(fc.mean, mean_only[var]);
+            // Standard errors should strictly widen with horizon and be positive.
+            for i in 1..fc.se.len() {
+                assert!(
+                    fc.se[i] >= fc.se[i - 1],
+                    "se should not shrink with horizon"
+                );
+            }
+            assert!(fc.se.iter().all(|&s| s > 0.0));
+            for (lo, hi) in fc.lower.iter().zip(fc.upper.iter()) {
+                assert!(lo < hi);
+            }
+        }
+    }
+
+    #[test]
+    fn varmax_forecast_with_ci_rejects_ma_model() {
+        let y1: Vec<f64> = (0..40).map(|i| (i as f64 * 0.2).sin()).collect();
+        let y2: Vec<f64> = (0..40).map(|i| (i as f64 * 0.3).cos()).collect();
+        let x: Vec<Vec<f64>> = (0..40).map(|i| vec![(i % 4) as f64]).collect();
+        let res = Varmax::new(1)
+            .with_ma(1)
+            .fit(&[y1.clone(), y2.clone()], &x)
+            .unwrap();
+        let history = vec![y1[y1.len() - 1..].to_vec(), y2[y2.len() - 1..].to_vec()];
+        let future_exog: Vec<Vec<f64>> = vec![vec![0.0]];
+        assert!(res.forecast_with_ci(&history, &future_exog, 0.05).is_err());
     }
 }

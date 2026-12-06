@@ -94,6 +94,7 @@ modules that have at least one parity fixture today; modules listed under
 | Module | Fixture(s) | Estimator | What's compared | Status |
 |---|---|---|---|---|
 | `regression` | `ols_small`, `ols_medium` | `Ols` (Nonrobust) | params, bse, t, p, CI, fitted, resid, R², adj R², F, F-p, AIC, BIC, SSR, ESS, TSS, MSE, hat, Cook's, studentized | passing |
+| `regression` | `ols_near_singular` | `Ols` on a near-collinear design | params, condition number | passing |
 | `regression` | `ols_hc0/1/2/3` | `Ols` w/ HC0–HC3 | params, bse, t, p | passing |
 | `regression` | `wls_small` | `Wls` | params, bse, t, p, R², F, SSR | passing |
 | `glm` | `logit_small` | `Logistic` | params, bse, z, p, llf, llnull, pseudo R², AIC, BIC | passing |
@@ -191,9 +192,6 @@ These differences are documented intentionally rather than treated as bugs:
 - **Mann-Whitney U sign convention** -  inferust returns `min(U1, U2)`; scipy
   returns `U1` by default. The two-sided p-value is identical; only the U
   reported differs. The test accepts both sides.
-- **OLS condition number** -  inferust uses `kappa(R)` from a QR-style factor;
-  statsmodels uses a singular-value ratio. They agree on well-conditioned
-  matrices and drift on near-singular ones; not currently compared.
 - **Tukey HSD q_crit / p-value / CI precision** -  statsmodels' `pairwise_tukeyhsd`
   looks up the studentized range distribution in an interpolated table
   (`libqsturng`, ~`1e-3` accurate); inferust computes it directly via nested

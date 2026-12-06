@@ -136,6 +136,50 @@ fn parity_ols_medium() {
     run_ols_fixture("ols_medium");
 }
 
+/// `condition_number` parity on a near-singular design (two columns within
+/// `1e-6` of collinear). `inferust` computes it from eigenvalues of X'X,
+/// matching `statsmodels.OLSResults.condition_number` - not a direct SVD of
+/// X or of a Cholesky/QR factor, which would be more numerically accurate
+/// but would drift from statsmodels precisely where this matters most. See
+/// docs/parity.md's former "Known gaps" entry on this.
+#[test]
+fn parity_ols_condition_number_near_singular() {
+    let fx = load_fixture("ols_near_singular");
+    let (x, y) = xy(&fx);
+    let k = x[0].len();
+
+    let result = Ols::new()
+        .with_feature_names(feature_names(k))
+        .fit(&x, &y)
+        .expect("OLS fit failed");
+
+    // Looser tolerance than the well-conditioned cases: on a design this
+    // close to singular, inferust's eigendecomposition and statsmodels'
+    // accumulate floating-point error differently in both the coefficient
+    // solve and the eigenvalue computation itself, and the two near-
+    // collinear coefficients (~3.5e4 in magnitude) amplify tiny
+    // differences. The two methods agreeing to ~1e-3 relative here, rather
+    // than drifting arbitrarily as the old QR-factor-based condition
+    // number did, is the actual fix.
+    assert_parity(
+        "ols_condition_number_near_singular",
+        vec![
+            check_vec(
+                "params",
+                &result.coefficients,
+                &as_f64_vec(&fx["params"]),
+                1e-3,
+            ),
+            check_scalar(
+                "condition_number",
+                result.condition_number,
+                as_f64(&fx["condition_number"]),
+                1e-3,
+            ),
+        ],
+    );
+}
+
 fn run_hc_fixture(name: &str, cov: OlsCovariance) {
     let fx = load_fixture(name);
     let (x, y) = xy(&fx);

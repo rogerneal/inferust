@@ -2,6 +2,42 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.18.0] - 2026-12-06
+
+### Added
+
+- **`VarmaxResult.forecast_with_ci(history, exog_future, alpha)`** - forecast
+  standard errors and confidence intervals for `Varmax`, matching the
+  `forecast_with_ci` already bound for `Arima`/`Sarima`/`Var`. Only
+  supported for a model fit without `.with_ma(q)` (see the Rust crate's
+  [0.9.2] entry below); raises on an exact-MLE VARMA fit rather than
+  returning an approximate answer.
+
+## [0.9.2] - 2026-12-06
+
+### Fixed
+
+- **OLS condition number** - `condition_number` now matches statsmodels'
+  actual numerical path: eigenvalues of `X'X` via symmetric
+  eigendecomposition, then `sqrt(max/min)`, rather than a more accurate
+  singular-value ratio derived from a QR/Cholesky factor. The two methods
+  are mathematically equivalent on a well-conditioned design but diverge
+  on a near-singular one, since forming `X'X` squares the underlying
+  conditioning; inferust now reproduces statsmodels' numbers (including
+  its drift) on both. Closes #7.
+
+### Added
+
+- **`VarmaxResult::forecast_with_ci`** - forecast standard errors and
+  `1 - alpha` confidence intervals for `Varmax`, for a model fit without
+  `.with_ma(q)` (plain per-equation OLS). Computed via the same companion-
+  matrix Psi-weight approach as `VarResult::forecast_with_ci`, treating
+  future exogenous inputs as deterministic. The exact-MLE path
+  (`.with_ma(q)`) has no equivalent yet - it would need the fitted Kalman
+  filter's own state-space forecast-variance recursion - so
+  `forecast_with_ci` returns `Err(InvalidInput)` there instead of an
+  approximate value. Partially closes #5 (the OLS path only).
+
 ## Python package [0.17.0] - 2026-12-06
 
 ### Added

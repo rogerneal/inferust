@@ -87,6 +87,26 @@ def test_parity_ols_medium():
         )
 
 
+def assert_close_rel(a, b, tol, label=""):
+    diff = abs(a - b)
+    rel = diff / max(abs(b), 1.0)
+    assert diff <= tol or rel <= tol, f"{label}: {a!r} != {b!r} (tol={tol})"
+
+
+def test_parity_ols_condition_number_near_singular():
+    # Looser, absolute-or-relative tolerance: see the matching Rust test
+    # (`parity_ols_condition_number_near_singular`) for why this near-
+    # singular design (condition number ~2.1e6) only agrees with
+    # statsmodels to ~1e-3 relative rather than the tighter tolerances used
+    # elsewhere.
+    d = load("ols_near_singular")
+    ds = d["dataset"]
+    r = inferust.Ols().fit(ds["x"], ds["y"])
+    for i, (a, b) in enumerate(zip(r.coefficients, d["params"])):
+        assert_close_rel(a, b, 1e-3, f"params[{i}]")
+    assert_close_rel(r.condition_number, d["condition_number"], 1e-3, "condition_number")
+
+
 def test_parity_ols_hc():
     for name in ("ols_hc0", "ols_hc1", "ols_hc2", "ols_hc3"):
         d = load(name)
@@ -566,6 +586,30 @@ def test_parity_forecast_ci_var():
         assert_vec_close(fc.mean, want_mean, 1e-9, f"mean[{var}]")
         assert_vec_close(fc.lower, want_lower, 1e-9, f"lower[{var}]")
         assert_vec_close(fc.upper, want_upper, 1e-9, f"upper[{var}]")
+
+
+def test_parity_forecast_ci_varmax():
+    d = load("forecast_ci")
+    spec = d["varmax"]
+    series = spec["series"]
+    exog = spec["exog"]
+    lags = spec["lags"]
+
+    fit = inferust.Varmax(lags).fit(series, exog)
+    history = [s[len(s) - lags :] for s in series]
+    future_exog = spec["future_exog"]
+    point = spec["point"]
+    lower = spec["lower"]
+    upper = spec["upper"]
+    forecasts = fit.forecast_with_ci(history, future_exog, 0.05)
+
+    for var, fc in enumerate(forecasts):
+        want_mean = [row[var] for row in point]
+        want_lower = [row[var] for row in lower]
+        want_upper = [row[var] for row in upper]
+        assert_vec_close(fc.mean, want_mean, 1e-8, f"mean[{var}]")
+        assert_vec_close(fc.lower, want_lower, 1e-8, f"lower[{var}]")
+        assert_vec_close(fc.upper, want_upper, 1e-8, f"upper[{var}]")
 
 
 # ── Exponential smoothing (Holt-Winters) ──────────────────────────────────
