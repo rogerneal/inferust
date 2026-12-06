@@ -3630,9 +3630,20 @@ impl TTestPower {
     }
 
     #[pyo3(signature = (effect_size, power, alpha, alternative="two-sided"))]
-    fn solve_nobs(&self, effect_size: f64, power: f64, alpha: f64, alternative: &str) -> PyResult<f64> {
+    fn solve_nobs(
+        &self,
+        effect_size: f64,
+        power: f64,
+        alpha: f64,
+        alternative: &str,
+    ) -> PyResult<f64> {
         ::inferust::power::TTestPower::new()
-            .solve_nobs(effect_size, power, alpha, alternative_from_str(alternative)?)
+            .solve_nobs(
+                effect_size,
+                power,
+                alpha,
+                alternative_from_str(alternative)?,
+            )
             .map_err(to_py_err)
     }
 }
@@ -3658,7 +3669,13 @@ impl TTestIndPower {
         alternative: &str,
     ) -> PyResult<f64> {
         ::inferust::power::TTestIndPower::new()
-            .power(effect_size, nobs1, alpha, ratio, alternative_from_str(alternative)?)
+            .power(
+                effect_size,
+                nobs1,
+                alpha,
+                ratio,
+                alternative_from_str(alternative)?,
+            )
             .map_err(to_py_err)
     }
 
@@ -3672,7 +3689,13 @@ impl TTestIndPower {
         alternative: &str,
     ) -> PyResult<f64> {
         ::inferust::power::TTestIndPower::new()
-            .solve_nobs(effect_size, power, alpha, ratio, alternative_from_str(alternative)?)
+            .solve_nobs(
+                effect_size,
+                power,
+                alpha,
+                ratio,
+                alternative_from_str(alternative)?,
+            )
             .map_err(to_py_err)
     }
 }
@@ -3699,7 +3722,13 @@ impl NormalIndPower {
         alternative: &str,
     ) -> PyResult<f64> {
         ::inferust::power::NormalIndPower::new()
-            .power(effect_size, nobs1, alpha, ratio, alternative_from_str(alternative)?)
+            .power(
+                effect_size,
+                nobs1,
+                alpha,
+                ratio,
+                alternative_from_str(alternative)?,
+            )
             .map_err(to_py_err)
     }
 
@@ -3713,7 +3742,13 @@ impl NormalIndPower {
         alternative: &str,
     ) -> PyResult<f64> {
         ::inferust::power::NormalIndPower::new()
-            .solve_nobs(effect_size, power, alpha, ratio, alternative_from_str(alternative)?)
+            .solve_nobs(
+                effect_size,
+                power,
+                alpha,
+                ratio,
+                alternative_from_str(alternative)?,
+            )
             .map_err(to_py_err)
     }
 }
@@ -3768,13 +3803,18 @@ fn proportions_ztest(
     value: Option<f64>,
     alternative: &str,
 ) -> PyResult<ProportionsZTestResult> {
-    ::inferust::proportion::proportions_ztest(&counts, &nobs, value, alternative_from_str(alternative)?)
-        .map(|r| ProportionsZTestResult {
-            statistic: r.statistic,
-            p_value: r.p_value,
-            proportions: r.proportions,
-        })
-        .map_err(to_py_err)
+    ::inferust::proportion::proportions_ztest(
+        &counts,
+        &nobs,
+        value,
+        alternative_from_str(alternative)?,
+    )
+    .map(|r| ProportionsZTestResult {
+        statistic: r.statistic,
+        p_value: r.p_value,
+        proportions: r.proportions,
+    })
+    .map_err(to_py_err)
 }
 
 fn confint_method_from_str(s: &str) -> PyResult<::inferust::proportion::ConfintMethod> {
@@ -3897,9 +3937,17 @@ impl PlotOptions {
 #[pyfunction]
 #[pyo3(signature = (y, options=None))]
 fn line_plot_svg(y: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> {
-    let opts = options.unwrap_or_else(|| PlotOptions::new(
-        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
-    ));
+    let opts = options.unwrap_or_else(|| {
+        PlotOptions::new(
+            720,
+            420,
+            String::new(),
+            String::new(),
+            String::new(),
+            "#2563eb".into(),
+            "#ffffff".into(),
+        )
+    });
     ::inferust::graphics::line_plot_svg(&y, opts.to_rust()).map_err(to_py_err)
 }
 
@@ -3907,9 +3955,17 @@ fn line_plot_svg(y: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> 
 #[pyfunction]
 #[pyo3(signature = (x, y, options=None))]
 fn scatter_plot_svg(x: Vec<f64>, y: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> {
-    let opts = options.unwrap_or_else(|| PlotOptions::new(
-        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
-    ));
+    let opts = options.unwrap_or_else(|| {
+        PlotOptions::new(
+            720,
+            420,
+            String::new(),
+            String::new(),
+            String::new(),
+            "#2563eb".into(),
+            "#ffffff".into(),
+        )
+    });
     ::inferust::graphics::scatter_plot_svg(&x, &y, opts.to_rust()).map_err(to_py_err)
 }
 
@@ -3921,9 +3977,17 @@ fn residual_plot_svg(
     residuals: Vec<f64>,
     options: Option<PlotOptions>,
 ) -> PyResult<String> {
-    let opts = options.unwrap_or_else(|| PlotOptions::new(
-        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
-    ));
+    let opts = options.unwrap_or_else(|| {
+        PlotOptions::new(
+            720,
+            420,
+            String::new(),
+            String::new(),
+            String::new(),
+            "#2563eb".into(),
+            "#ffffff".into(),
+        )
+    });
     ::inferust::graphics::residual_plot_svg(&fitted, &residuals, opts.to_rust()).map_err(to_py_err)
 }
 
@@ -3931,9 +3995,17 @@ fn residual_plot_svg(
 #[pyfunction]
 #[pyo3(signature = (acf, options=None))]
 fn acf_plot_svg(acf: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String> {
-    let opts = options.unwrap_or_else(|| PlotOptions::new(
-        720, 420, String::new(), String::new(), String::new(), "#2563eb".into(), "#ffffff".into(),
-    ));
+    let opts = options.unwrap_or_else(|| {
+        PlotOptions::new(
+            720,
+            420,
+            String::new(),
+            String::new(),
+            String::new(),
+            "#2563eb".into(),
+            "#ffffff".into(),
+        )
+    });
     ::inferust::graphics::acf_plot_svg(&acf, opts.to_rust()).map_err(to_py_err)
 }
 
