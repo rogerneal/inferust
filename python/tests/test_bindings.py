@@ -151,3 +151,99 @@ def test_dataframe_formula():
     df2.add_column("x1", [v[0] for v in x])
     logit_result = df2.glm("y ~ x1", family="binomial")
     assert _all_finite(logit_result.coefficients)
+
+
+def test_sarima_and_sarimax():
+    y = [(i * 0.3 + 2.0 * math.sin((i * math.pi * 2) / 12)) for i in range(60)]
+    result = inferust.Sarima(p=1, d=0, q=1, ps=1, ds=0, qs=0, s=12).fit(y)
+    assert result.sigma2 > 0
+    forecast = result.forecast(y, steps=6)
+    assert len(forecast) == 6
+
+    x = [[float(i % 2)] for i in range(48)]
+    y2 = [i + math.sin((i / 12.0) * math.tau) for i in range(48)]
+    sarimax = inferust.Sarimax(p=1, d=0, q=0, ps=0, ds=1, qs=0, s=12).fit(y2, x)
+    assert len(sarimax.exog_coefficients) == 2
+    forecast2 = sarimax.sarima.forecast(y2, steps=3)
+    assert len(forecast2) == 3
+
+
+def test_vecm_and_varmax():
+    y1 = [i + math.sin(i * 0.1) for i in range(50)]
+    y2 = [i * 1.5 + 1.0 + math.cos(i * 0.1) for i in range(50)]
+
+    vecm = inferust.Vecm(lags=1, rank=1).fit([y1, y2])
+    assert vecm.k == 2
+    assert vecm.rank == 1
+
+    exog = [[0.0] for _ in range(50)]
+    varmax = inferust.Varmax(lags=1).fit([y1, y2], exog)
+    assert varmax.k == 2
+    forecast = varmax.forecast([y1, y2], [[0.0], [0.0], [0.0]])
+    assert len(forecast) == 2 and len(forecast[0]) == 3
+
+
+def test_hypothesis_tests():
+    a = [1.0, 2.0, 3.0, 4.0, 5.0, 2.5, 3.5, 2.2, 3.1, 4.4]
+    b = [4.0, 5.0, 6.0, 7.0, 8.0, 5.5, 6.5, 5.2, 6.1, 7.4]
+
+    assert inferust.ttest_one_sample(a, 0.0).p_value < 0.05
+    assert inferust.ttest_two_sample(a, b).statistic < 0
+    assert inferust.ttest_paired(a, b).mean_diff < 0
+
+    assert inferust.chisq_goodness_of_fit([10.0, 20.0, 30.0, 40.0]).df == 3
+    assert inferust.chisq_independence([[10.0, 20.0], [30.0, 40.0]]).statistic >= 0
+
+    assert inferust.mann_whitney(a, b).n1 == 10
+    assert inferust.kruskal_wallis([a, b, [1.0] * 10]).df == 2
+    assert inferust.ks_one_sample(a).n == 10
+    assert inferust.ks_two_sample(a, b).n == 5
+    assert inferust.shapiro_wilk(a).n == 10
+    assert inferust.wilcoxon_signed_rank(a, b).n == 10
+    sign = inferust.sign_test(a, b)
+    assert sign.positives + sign.negatives + sign.zeros == 10
+    assert inferust.anderson_darling(a).n == 10
+    assert inferust.lilliefors(a).n == 10
+
+    c = [9.0, 10.0, 11.0, 12.0, 13.0, 9.5, 10.5, 9.2, 10.1, 11.4]
+    anova = inferust.anova_one_way([a, b, c])
+    assert anova.df_between == 2
+
+    two_way = inferust.anova_two_way(
+        [12.0, 14.0, 11.0, 13.0, 22.0, 25.0, 21.0, 24.0],
+        ["ctl", "ctl", "ctl", "ctl", "trt", "trt", "trt", "trt"],
+        ["m", "m", "f", "f", "m", "m", "f", "f"],
+        ss_type="2",
+    )
+    assert len(two_way.rows) == 3
+
+    adjusted = inferust.multicomp_adjust([0.01, 0.02, 0.03, 0.04, 0.5], 0.05, "holm")
+    assert len(adjusted.reject) == 5
+
+    tukey = inferust.tukey_hsd([a, b, c], alpha=0.05)
+    assert len(tukey.comparisons) == 3
+
+    wald = inferust.wald_linear(
+        [1.0, 2.0], [[0.1, 0.0], [0.0, 0.1]], [[1.0, 0.0]], [0.0]
+    )
+    assert wald.df_num == 1
+
+
+def test_contingency_and_diagnostics():
+    table = [[10.0, 20.0], [30.0, 40.0]]
+    assert inferust.table2x2(table).odds_ratio > 0
+    lo, hi = inferust.odds_ratio_ci(table, 0.05)
+    assert lo < hi
+    assert inferust.mcnemar([[10.0, 5.0], [3.0, 12.0]]).discordant_pairs == 8.0
+    cmh = inferust.cochran_mantel_haenszel(
+        [[[10.0, 20.0], [30.0, 40.0]], [[5.0, 10.0], [15.0, 20.0]]]
+    )
+    assert cmh.strata == 2
+
+    x = [[float(i), float((i * 7) % 11)] for i in range(1, 21)]
+    y = [2.0 * row[0] + 0.5 * row[1] for row in x]
+    assert len(inferust.variance_inflation_factors(x)) == 2
+    ols_result = inferust.Ols().fit(x, y)
+    assert inferust.breusch_pagan(ols_result.residuals, x).p_value >= 0
+    assert inferust.white_test(ols_result.residuals, x).p_value >= 0
+    assert inferust.reset_test(y, x, [2, 3]).p_value >= 0

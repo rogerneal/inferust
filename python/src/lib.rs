@@ -23,7 +23,10 @@ use ::inferust::mixed::MixedLinearModel as RsMixedLinearModel;
 use ::inferust::panel::PanelOls as RsPanelOls;
 use ::inferust::regression::{Ols as RsOls, Wls as RsWls};
 use ::inferust::survival::{CoxPh as RsCoxPh, KaplanMeier as RsKaplanMeier};
-use ::inferust::time_series::{Arima as RsArima, ArimaMethod as RsArimaMethod, Var as RsVar};
+use ::inferust::time_series::{
+    Arima as RsArima, ArimaMethod as RsArimaMethod, Sarima as RsSarima, Sarimax as RsSarimax,
+    Var as RsVar, Varmax as RsVarmax, Vecm as RsVecm,
+};
 
 fn to_py_err<E: std::fmt::Display>(e: E) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -1476,6 +1479,1105 @@ impl DataFrame {
     }
 }
 
+/// Result of fitting a [`Sarima`] model.
+#[pyclass(module = "inferust")]
+struct SarimaResult {
+    #[pyo3(get)]
+    ar_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    ma_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    seasonal_ar: Vec<f64>,
+    #[pyo3(get)]
+    seasonal_ma: Vec<f64>,
+    #[pyo3(get)]
+    intercept: f64,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    sigma2: f64,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+    #[pyo3(get)]
+    n: usize,
+    inner: ::inferust::time_series::SarimaResult,
+}
+
+#[pymethods]
+impl SarimaResult {
+    /// Forecast `steps` observations ahead on the original (un-differenced) scale.
+    fn forecast(&self, history: Vec<f64>, steps: usize) -> PyResult<Vec<f64>> {
+        self.inner.forecast(&history, steps).map_err(to_py_err)
+    }
+}
+
+fn sarima_result_from_rust(result: ::inferust::time_series::SarimaResult) -> SarimaResult {
+    SarimaResult {
+        ar_coefficients: result.ar_coefficients.clone(),
+        ma_coefficients: result.ma_coefficients.clone(),
+        seasonal_ar: result.seasonal_ar.clone(),
+        seasonal_ma: result.seasonal_ma.clone(),
+        intercept: result.intercept,
+        residuals: result.residuals.clone(),
+        fitted_values: result.fitted_values.clone(),
+        sigma2: result.sigma2,
+        log_likelihood: result.log_likelihood,
+        aic: result.aic,
+        bic: result.bic,
+        n: result.n,
+        inner: result,
+    }
+}
+
+/// SARIMA(p, d, q)(P, D, Q, s) model.
+///
+/// >>> import inferust
+/// >>> model = inferust.Sarima(p=1, d=0, q=1, ps=1, ds=0, qs=0, s=12)
+/// >>> result = model.fit(y)
+/// >>> result.forecast(y, steps=6)
+#[pyclass(module = "inferust")]
+struct Sarima {
+    p: usize,
+    d: usize,
+    q: usize,
+    ps: usize,
+    ds: usize,
+    qs: usize,
+    s: usize,
+    exact_mle: bool,
+    max_iter: Option<usize>,
+}
+
+#[pymethods]
+impl Sarima {
+    #[new]
+    #[pyo3(signature = (p, d, q, ps, ds, qs, s, exact_mle=false, max_iter=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        p: usize,
+        d: usize,
+        q: usize,
+        ps: usize,
+        ds: usize,
+        qs: usize,
+        s: usize,
+        exact_mle: bool,
+        max_iter: Option<usize>,
+    ) -> Self {
+        Sarima {
+            p,
+            d,
+            q,
+            ps,
+            ds,
+            qs,
+            s,
+            exact_mle,
+            max_iter,
+        }
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<SarimaResult> {
+        let mut model = RsSarima::new(self.p, self.d, self.q, self.ps, self.ds, self.qs, self.s);
+        if self.exact_mle {
+            model = model.exact_mle();
+        }
+        if let Some(n) = self.max_iter {
+            model = model.max_iter(n);
+        }
+        let result = model.fit(&y).map_err(to_py_err)?;
+        Ok(sarima_result_from_rust(result))
+    }
+}
+
+/// Result of fitting a [`Sarimax`] model.
+#[pyclass(module = "inferust")]
+struct SarimaxResult {
+    #[pyo3(get)]
+    exog_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    exog_names: Vec<String>,
+    #[pyo3(get)]
+    sarima: Py<SarimaResult>,
+}
+
+/// SARIMAX(p, d, q)(P, D, Q, s) model with exogenous regressors.
+///
+/// >>> import inferust
+/// >>> model = inferust.Sarimax(p=1, d=0, q=0, ps=0, ds=1, qs=0, s=12)
+/// >>> result = model.fit(y, x)
+/// >>> result.sarima.forecast(y, steps=6)
+#[pyclass(module = "inferust")]
+struct Sarimax {
+    p: usize,
+    d: usize,
+    q: usize,
+    ps: usize,
+    ds: usize,
+    qs: usize,
+    s: usize,
+    exact_mle: bool,
+    max_iter: Option<usize>,
+}
+
+#[pymethods]
+impl Sarimax {
+    #[new]
+    #[pyo3(signature = (p, d, q, ps, ds, qs, s, exact_mle=false, max_iter=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        p: usize,
+        d: usize,
+        q: usize,
+        ps: usize,
+        ds: usize,
+        qs: usize,
+        s: usize,
+        exact_mle: bool,
+        max_iter: Option<usize>,
+    ) -> Self {
+        Sarimax {
+            p,
+            d,
+            q,
+            ps,
+            ds,
+            qs,
+            s,
+            exact_mle,
+            max_iter,
+        }
+    }
+
+    fn fit(&self, py: Python<'_>, y: Vec<f64>, x: Vec<Vec<f64>>) -> PyResult<SarimaxResult> {
+        let mut model = RsSarimax::new(self.p, self.d, self.q, self.ps, self.ds, self.qs, self.s);
+        if self.exact_mle {
+            model = model.exact_mle();
+        }
+        if let Some(n) = self.max_iter {
+            model = model.max_iter(n);
+        }
+        let result = model.fit(&y, &x).map_err(to_py_err)?;
+        Ok(SarimaxResult {
+            exog_coefficients: result.exog_coefficients.clone(),
+            exog_names: result.exog_names.clone(),
+            sarima: Py::new(py, sarima_result_from_rust(result.sarima))?,
+        })
+    }
+}
+
+/// Result of fitting a [`Vecm`] model.
+#[pyclass(module = "inferust")]
+struct VecmResult {
+    #[pyo3(get)]
+    eigenvalues: Vec<f64>,
+    #[pyo3(get)]
+    beta: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    alpha: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    gamma: Vec<Vec<Vec<f64>>>,
+    #[pyo3(get)]
+    trace_statistics: Vec<f64>,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    rank: usize,
+    #[pyo3(get)]
+    n: usize,
+}
+
+/// VECM (Vector Error Correction Model, Johansen reduced-rank regression).
+///
+/// >>> import inferust
+/// >>> model = inferust.Vecm(lags=1, rank=1)
+/// >>> result = model.fit([y1, y2])
+#[pyclass(module = "inferust")]
+struct Vecm {
+    lags: usize,
+    rank: usize,
+}
+
+#[pymethods]
+impl Vecm {
+    #[new]
+    fn new(lags: usize, rank: usize) -> Self {
+        Vecm { lags, rank }
+    }
+
+    fn fit(&self, series: Vec<Vec<f64>>) -> PyResult<VecmResult> {
+        let result = RsVecm::new(self.lags, self.rank)
+            .fit(&series)
+            .map_err(to_py_err)?;
+        Ok(VecmResult {
+            eigenvalues: result.eigenvalues.clone(),
+            beta: result.beta.clone(),
+            alpha: result.alpha.clone(),
+            gamma: result.gamma.clone(),
+            trace_statistics: result.trace_statistics.clone(),
+            k: result.k,
+            rank: result.rank,
+            n: result.n,
+        })
+    }
+}
+
+/// Result of fitting a [`Varmax`] model.
+#[pyclass(module = "inferust")]
+struct VarmaxResult {
+    #[pyo3(get)]
+    coefficients: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    ma_coefficients: Vec<Vec<Vec<f64>>>,
+    #[pyo3(get)]
+    sigma: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    residuals: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    k_x: usize,
+    #[pyo3(get)]
+    lags: usize,
+    #[pyo3(get)]
+    ma_lags: usize,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+    inner: ::inferust::time_series::VarmaxResult,
+}
+
+#[pymethods]
+impl VarmaxResult {
+    /// Forecast ahead given endogenous history and future exogenous values
+    /// (one row of `exog_future` per forecast step).
+    fn forecast(
+        &self,
+        history: Vec<Vec<f64>>,
+        exog_future: Vec<Vec<f64>>,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        self.inner
+            .forecast(&history, &exog_future)
+            .map_err(to_py_err)
+    }
+}
+
+/// VARMAX(p, q) model: vector ARMA with exogenous regressors.
+///
+/// >>> import inferust
+/// >>> model = inferust.Varmax(lags=1)
+/// >>> result = model.fit([y1, y2], exog)
+/// >>> result.forecast([y1, y2], exog_future)
+#[pyclass(module = "inferust")]
+struct Varmax {
+    lags: usize,
+    ma_lags: usize,
+}
+
+#[pymethods]
+impl Varmax {
+    #[new]
+    #[pyo3(signature = (lags, ma_lags=0))]
+    fn new(lags: usize, ma_lags: usize) -> Self {
+        Varmax { lags, ma_lags }
+    }
+
+    fn fit(&self, series: Vec<Vec<f64>>, exog: Vec<Vec<f64>>) -> PyResult<VarmaxResult> {
+        let mut model = RsVarmax::new(self.lags);
+        if self.ma_lags > 0 {
+            model = model.with_ma(self.ma_lags);
+        }
+        let result = model.fit(&series, &exog).map_err(to_py_err)?;
+        Ok(VarmaxResult {
+            coefficients: result.coefficients.clone(),
+            ma_coefficients: result.ma_coefficients.clone(),
+            sigma: result.sigma.clone(),
+            residuals: result.residuals.clone(),
+            k: result.k,
+            k_x: result.k_x,
+            lags: result.lags,
+            ma_lags: result.ma_lags,
+            n: result.n,
+            log_likelihood: result.log_likelihood,
+            aic: result.aic,
+            bic: result.bic,
+            inner: result,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Hypothesis tests
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct TTestResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    df: f64,
+    #[pyo3(get)]
+    mean_diff: f64,
+    #[pyo3(get)]
+    conf_interval: (f64, f64),
+    #[pyo3(get)]
+    test_name: String,
+}
+
+fn ttest_result_from_rust(r: ::inferust::hypothesis::ttest::TTestResult) -> TTestResult {
+    TTestResult {
+        statistic: r.statistic,
+        p_value: r.p_value,
+        df: r.df,
+        mean_diff: r.mean_diff,
+        conf_interval: r.conf_interval,
+        test_name: r.test_name,
+    }
+}
+
+/// One-sample t-test: H0: mean(data) == mu.
+#[pyfunction]
+fn ttest_one_sample(data: Vec<f64>, mu: f64) -> PyResult<TTestResult> {
+    ::inferust::hypothesis::ttest::one_sample(&data, mu)
+        .map(ttest_result_from_rust)
+        .map_err(to_py_err)
+}
+
+/// Two-sample (independent, Welch) t-test.
+#[pyfunction]
+fn ttest_two_sample(a: Vec<f64>, b: Vec<f64>) -> PyResult<TTestResult> {
+    ::inferust::hypothesis::ttest::two_sample(&a, &b)
+        .map(ttest_result_from_rust)
+        .map_err(to_py_err)
+}
+
+/// Paired t-test.
+#[pyfunction]
+fn ttest_paired(before: Vec<f64>, after: Vec<f64>) -> PyResult<TTestResult> {
+    ::inferust::hypothesis::ttest::paired(&before, &after)
+        .map(ttest_result_from_rust)
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct ChiSqResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    df: f64,
+}
+
+fn chisq_result_from_rust(r: ::inferust::hypothesis::chisq::ChiSqResult) -> ChiSqResult {
+    ChiSqResult {
+        statistic: r.statistic,
+        p_value: r.p_value,
+        df: r.df,
+    }
+}
+
+/// Chi-squared goodness-of-fit test. `expected=None` assumes a uniform distribution.
+#[pyfunction]
+#[pyo3(signature = (observed, expected=None))]
+fn chisq_goodness_of_fit(observed: Vec<f64>, expected: Option<Vec<f64>>) -> PyResult<ChiSqResult> {
+    ::inferust::hypothesis::chisq::goodness_of_fit(&observed, expected.as_deref())
+        .map(chisq_result_from_rust)
+        .map_err(to_py_err)
+}
+
+/// Chi-squared test of independence on a contingency table (list of rows).
+#[pyfunction]
+fn chisq_independence(table: Vec<Vec<f64>>) -> PyResult<ChiSqResult> {
+    ::inferust::hypothesis::chisq::independence(&table)
+        .map(chisq_result_from_rust)
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct MannWhitneyResult {
+    #[pyo3(get)]
+    u_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    n1: usize,
+    #[pyo3(get)]
+    n2: usize,
+}
+
+/// Mann-Whitney U (Wilcoxon rank-sum) test.
+#[pyfunction]
+fn mann_whitney(a: Vec<f64>, b: Vec<f64>) -> PyResult<MannWhitneyResult> {
+    ::inferust::hypothesis::nonparametric::mann_whitney(&a, &b)
+        .map(|r| MannWhitneyResult {
+            u_statistic: r.u_statistic,
+            p_value: r.p_value,
+            n1: r.n1,
+            n2: r.n2,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct KruskalWallisResult {
+    #[pyo3(get)]
+    h_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    df: usize,
+    #[pyo3(get)]
+    group_sizes: Vec<usize>,
+}
+
+/// Kruskal-Wallis H test across groups.
+#[pyfunction]
+fn kruskal_wallis(groups: Vec<Vec<f64>>) -> PyResult<KruskalWallisResult> {
+    let refs: Vec<&[f64]> = groups.iter().map(|g| g.as_slice()).collect();
+    ::inferust::hypothesis::nonparametric::kruskal_wallis(&refs)
+        .map(|r| KruskalWallisResult {
+            h_statistic: r.h_statistic,
+            p_value: r.p_value,
+            df: r.df,
+            group_sizes: r.group_sizes,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct KsResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    n: usize,
+}
+
+/// One-sample Kolmogorov-Smirnov test against N(mean, std). Estimates
+/// mean/std from the data when omitted.
+#[pyfunction]
+#[pyo3(signature = (data, mean=None, std=None))]
+fn ks_one_sample(data: Vec<f64>, mean: Option<f64>, std: Option<f64>) -> PyResult<KsResult> {
+    ::inferust::hypothesis::nonparametric::ks_one_sample(&data, mean, std)
+        .map(|r| KsResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            n: r.n,
+        })
+        .map_err(to_py_err)
+}
+
+/// Two-sample Kolmogorov-Smirnov test.
+#[pyfunction]
+fn ks_two_sample(a: Vec<f64>, b: Vec<f64>) -> PyResult<KsResult> {
+    ::inferust::hypothesis::nonparametric::ks_two_sample(&a, &b)
+        .map(|r| KsResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            n: r.n,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct ShapiroWilkResult {
+    #[pyo3(get)]
+    w_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    n: usize,
+}
+
+/// Shapiro-Wilk normality test (Royston approximation).
+#[pyfunction]
+fn shapiro_wilk(data: Vec<f64>) -> PyResult<ShapiroWilkResult> {
+    ::inferust::hypothesis::nonparametric::shapiro_wilk(&data)
+        .map(|r| ShapiroWilkResult {
+            w_statistic: r.w_statistic,
+            p_value: r.p_value,
+            n: r.n,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct WilcoxonSignedRankResult {
+    #[pyo3(get)]
+    w_plus: f64,
+    #[pyo3(get)]
+    w_minus: f64,
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    n: usize,
+}
+
+/// Wilcoxon signed-rank test on paired samples.
+#[pyfunction]
+fn wilcoxon_signed_rank(a: Vec<f64>, b: Vec<f64>) -> PyResult<WilcoxonSignedRankResult> {
+    ::inferust::hypothesis::nonparametric::wilcoxon_signed_rank(&a, &b)
+        .map(|r| WilcoxonSignedRankResult {
+            w_plus: r.w_plus,
+            w_minus: r.w_minus,
+            statistic: r.statistic,
+            p_value: r.p_value,
+            n: r.n,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct SignTestResult {
+    #[pyo3(get)]
+    positives: usize,
+    #[pyo3(get)]
+    negatives: usize,
+    #[pyo3(get)]
+    zeros: usize,
+    #[pyo3(get)]
+    p_value: f64,
+}
+
+/// Paired sign test: H0: P(a > b) = 0.5.
+#[pyfunction]
+fn sign_test(a: Vec<f64>, b: Vec<f64>) -> PyResult<SignTestResult> {
+    ::inferust::hypothesis::nonparametric::sign_test(&a, &b)
+        .map(|r| SignTestResult {
+            positives: r.positives,
+            negatives: r.negatives,
+            zeros: r.zeros,
+            p_value: r.p_value,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct AndersonDarlingResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    adjusted: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    n: usize,
+}
+
+/// Anderson-Darling normality test.
+#[pyfunction]
+fn anderson_darling(data: Vec<f64>) -> PyResult<AndersonDarlingResult> {
+    ::inferust::hypothesis::nonparametric::anderson_darling(&data)
+        .map(|r| AndersonDarlingResult {
+            statistic: r.statistic,
+            adjusted: r.adjusted,
+            p_value: r.p_value,
+            n: r.n,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct LillieforsResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    n: usize,
+}
+
+/// Lilliefors test of normality (KS with estimated mean/std).
+#[pyfunction]
+fn lilliefors(data: Vec<f64>) -> PyResult<LillieforsResult> {
+    ::inferust::hypothesis::nonparametric::lilliefors(&data)
+        .map(|r| LillieforsResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            n: r.n,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct AnovaResult {
+    #[pyo3(get)]
+    f_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    df_between: f64,
+    #[pyo3(get)]
+    df_within: f64,
+    #[pyo3(get)]
+    ss_between: f64,
+    #[pyo3(get)]
+    ss_within: f64,
+    #[pyo3(get)]
+    ms_between: f64,
+    #[pyo3(get)]
+    ms_within: f64,
+}
+
+/// One-way ANOVA across groups.
+#[pyfunction]
+fn anova_one_way(groups: Vec<Vec<f64>>) -> PyResult<AnovaResult> {
+    let refs: Vec<&[f64]> = groups.iter().map(|g| g.as_slice()).collect();
+    ::inferust::hypothesis::anova::one_way(&refs)
+        .map(|r| AnovaResult {
+            f_statistic: r.f_statistic,
+            p_value: r.p_value,
+            df_between: r.df_between,
+            df_within: r.df_within,
+            ss_between: r.ss_between,
+            ss_within: r.ss_within,
+            ms_between: r.ms_between,
+            ms_within: r.ms_within,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+#[derive(Clone)]
+struct TwoWayAnovaRow {
+    #[pyo3(get)]
+    source: String,
+    #[pyo3(get)]
+    df: f64,
+    #[pyo3(get)]
+    sum_sq: f64,
+    #[pyo3(get)]
+    mean_sq: f64,
+    #[pyo3(get)]
+    f_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+}
+
+#[pyclass(module = "inferust")]
+struct TwoWayAnovaResult {
+    #[pyo3(get)]
+    rows: Vec<TwoWayAnovaRow>,
+    #[pyo3(get)]
+    residual_df: f64,
+    #[pyo3(get)]
+    residual_ss: f64,
+    #[pyo3(get)]
+    residual_ms: f64,
+    #[pyo3(get)]
+    ss_type: String,
+}
+
+/// Two-way (factorial) ANOVA with interaction. `ss_type` is `"1"` or `"2"`
+/// (Type I / Type II sums of squares).
+#[pyfunction]
+#[pyo3(signature = (y, factor_a, factor_b, ss_type="2"))]
+fn anova_two_way(
+    y: Vec<f64>,
+    factor_a: Vec<String>,
+    factor_b: Vec<String>,
+    ss_type: &str,
+) -> PyResult<TwoWayAnovaResult> {
+    let ss = match ss_type {
+        "1" | "I" | "typeI" => ::inferust::hypothesis::anova::SsType::TypeI,
+        "2" | "II" | "typeII" => ::inferust::hypothesis::anova::SsType::TypeII,
+        other => {
+            return Err(to_py_err(format!(
+                "unknown ss_type '{other}', expected '1' or '2'"
+            )))
+        }
+    };
+    let a_refs: Vec<&str> = factor_a.iter().map(|s| s.as_str()).collect();
+    let b_refs: Vec<&str> = factor_b.iter().map(|s| s.as_str()).collect();
+    let result =
+        ::inferust::hypothesis::anova::two_way(&y, &a_refs, &b_refs, ss).map_err(to_py_err)?;
+    Ok(TwoWayAnovaResult {
+        rows: result
+            .rows
+            .into_iter()
+            .map(|r| TwoWayAnovaRow {
+                source: r.source,
+                df: r.df,
+                sum_sq: r.sum_sq,
+                mean_sq: r.mean_sq,
+                f_statistic: r.f_statistic,
+                p_value: r.p_value,
+            })
+            .collect(),
+        residual_df: result.residual_df,
+        residual_ss: result.residual_ss,
+        residual_ms: result.residual_ms,
+        ss_type: format!("{:?}", result.ss_type),
+    })
+}
+
+#[pyclass(module = "inferust")]
+struct MultiTestResult {
+    #[pyo3(get)]
+    reject: Vec<bool>,
+    #[pyo3(get)]
+    p_values_corrected: Vec<f64>,
+    #[pyo3(get)]
+    alpha: f64,
+    #[pyo3(get)]
+    method: String,
+    #[pyo3(get)]
+    alpha_bonferroni: f64,
+    #[pyo3(get)]
+    alpha_sidak: f64,
+}
+
+/// Adjust p-values for multiple comparisons. `method` is one of
+/// `"bonferroni"`, `"holm"`, `"fdr_bh"`, `"fdr_by"`.
+#[pyfunction]
+fn multicomp_adjust(p_values: Vec<f64>, alpha: f64, method: &str) -> PyResult<MultiTestResult> {
+    let m = match method.to_lowercase().as_str() {
+        "bonferroni" => ::inferust::hypothesis::multicomp::MultiTestMethod::Bonferroni,
+        "holm" => ::inferust::hypothesis::multicomp::MultiTestMethod::Holm,
+        "fdr_bh" | "benjamini_hochberg" => {
+            ::inferust::hypothesis::multicomp::MultiTestMethod::BenjaminiHochberg
+        }
+        "fdr_by" | "benjamini_yekutieli" => {
+            ::inferust::hypothesis::multicomp::MultiTestMethod::BenjaminiYekutieli
+        }
+        other => {
+            return Err(to_py_err(format!(
+                "unknown method '{other}', expected 'bonferroni', 'holm', 'fdr_bh', or 'fdr_by'"
+            )))
+        }
+    };
+    let result =
+        ::inferust::hypothesis::multicomp::adjust(&p_values, alpha, m).map_err(to_py_err)?;
+    Ok(MultiTestResult {
+        reject: result.reject,
+        p_values_corrected: result.p_values_corrected,
+        alpha: result.alpha,
+        method: format!("{:?}", result.method),
+        alpha_bonferroni: result.alpha_bonferroni,
+        alpha_sidak: result.alpha_sidak,
+    })
+}
+
+#[pyclass(module = "inferust")]
+#[derive(Clone)]
+struct TukeyComparison {
+    #[pyo3(get)]
+    group_a: String,
+    #[pyo3(get)]
+    group_b: String,
+    #[pyo3(get)]
+    mean_diff: f64,
+    #[pyo3(get)]
+    std_error: f64,
+    #[pyo3(get)]
+    q_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    conf_low: f64,
+    #[pyo3(get)]
+    conf_high: f64,
+    #[pyo3(get)]
+    reject: bool,
+}
+
+#[pyclass(module = "inferust")]
+struct TukeyHsdResult {
+    #[pyo3(get)]
+    comparisons: Vec<TukeyComparison>,
+    #[pyo3(get)]
+    alpha: f64,
+    #[pyo3(get)]
+    df_within: f64,
+    #[pyo3(get)]
+    mse_within: f64,
+    #[pyo3(get)]
+    q_critical: f64,
+}
+
+/// Tukey HSD post-hoc test across groups, with optional group names.
+#[pyfunction]
+#[pyo3(signature = (groups, alpha=0.05, names=None))]
+fn tukey_hsd(
+    groups: Vec<Vec<f64>>,
+    alpha: f64,
+    names: Option<Vec<String>>,
+) -> PyResult<TukeyHsdResult> {
+    let refs: Vec<&[f64]> = groups.iter().map(|g| g.as_slice()).collect();
+    let result = ::inferust::hypothesis::tukey::tukey_hsd(&refs, names.as_deref(), alpha)
+        .map_err(to_py_err)?;
+    Ok(TukeyHsdResult {
+        comparisons: result
+            .comparisons
+            .into_iter()
+            .map(|c| TukeyComparison {
+                group_a: c.group_a,
+                group_b: c.group_b,
+                mean_diff: c.mean_diff,
+                std_error: c.std_error,
+                q_statistic: c.q_statistic,
+                p_value: c.p_value,
+                conf_low: c.conf_low,
+                conf_high: c.conf_high,
+                reject: c.reject,
+            })
+            .collect(),
+        alpha: result.alpha,
+        df_within: result.df_within,
+        mse_within: result.mse_within,
+        q_critical: result.q_critical,
+    })
+}
+
+#[pyclass(module = "inferust")]
+struct WaldTestResult {
+    #[pyo3(get)]
+    chi2_statistic: f64,
+    #[pyo3(get)]
+    chi2_p_value: f64,
+    #[pyo3(get)]
+    f_statistic: f64,
+    #[pyo3(get)]
+    f_p_value: f64,
+    #[pyo3(get)]
+    df_num: usize,
+    #[pyo3(get)]
+    df_den: Option<usize>,
+    #[pyo3(get)]
+    r_beta: Vec<f64>,
+    #[pyo3(get)]
+    q: Vec<f64>,
+}
+
+/// Wald test of the linear restriction `R @ beta = q`, given `beta`'s
+/// covariance matrix. Pass `df_resid` for finite-sample OLS to also get the
+/// F-statistic p-value.
+#[pyfunction]
+#[pyo3(signature = (beta, cov, r, q, df_resid=None))]
+fn wald_linear(
+    beta: Vec<f64>,
+    cov: Vec<Vec<f64>>,
+    r: Vec<Vec<f64>>,
+    q: Vec<f64>,
+    df_resid: Option<usize>,
+) -> PyResult<WaldTestResult> {
+    ::inferust::hypothesis::wald::wald_linear(&beta, &cov, &r, &q, df_resid)
+        .map(|res| WaldTestResult {
+            chi2_statistic: res.chi2_statistic,
+            chi2_p_value: res.chi2_p_value,
+            f_statistic: res.f_statistic,
+            f_p_value: res.f_p_value,
+            df_num: res.df_num,
+            df_den: res.df_den,
+            r_beta: res.r_beta,
+            q: res.q,
+        })
+        .map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Contingency tables
+// ═══════════════════════════════════════════════════════════════════════
+
+fn to_2x2(table: Vec<Vec<f64>>) -> PyResult<[[f64; 2]; 2]> {
+    if table.len() != 2 || table[0].len() != 2 || table[1].len() != 2 {
+        return Err(to_py_err("table must be a 2x2 list of lists"));
+    }
+    Ok([[table[0][0], table[0][1]], [table[1][0], table[1][1]]])
+}
+
+#[pyclass(module = "inferust")]
+struct Table2x2Result {
+    #[pyo3(get)]
+    a: f64,
+    #[pyo3(get)]
+    b: f64,
+    #[pyo3(get)]
+    c: f64,
+    #[pyo3(get)]
+    d: f64,
+    #[pyo3(get)]
+    odds_ratio: f64,
+    #[pyo3(get)]
+    risk_ratio: f64,
+    #[pyo3(get)]
+    risk_difference: f64,
+    #[pyo3(get)]
+    log_odds_ratio_se: f64,
+}
+
+/// Analyze a 2x2 table `[[a, b], [c, d]]`: odds ratio, risk ratio, risk difference.
+#[pyfunction]
+fn table2x2(table: Vec<Vec<f64>>) -> PyResult<Table2x2Result> {
+    let t = to_2x2(table)?;
+    ::inferust::contingency::table2x2(t)
+        .map(|r| Table2x2Result {
+            a: r.a,
+            b: r.b,
+            c: r.c,
+            d: r.d,
+            odds_ratio: r.odds_ratio,
+            risk_ratio: r.risk_ratio,
+            risk_difference: r.risk_difference,
+            log_odds_ratio_se: r.log_odds_ratio_se,
+        })
+        .map_err(to_py_err)
+}
+
+/// Confidence interval for the odds ratio of a 2x2 table.
+#[pyfunction]
+fn odds_ratio_ci(table: Vec<Vec<f64>>, alpha: f64) -> PyResult<(f64, f64)> {
+    let t = to_2x2(table)?;
+    ::inferust::contingency::odds_ratio_ci(t, alpha).map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct McNemarResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    discordant_pairs: f64,
+}
+
+/// McNemar test for paired 2x2 tables.
+#[pyfunction]
+#[pyo3(signature = (table, correction=true))]
+fn mcnemar(table: Vec<Vec<f64>>, correction: bool) -> PyResult<McNemarResult> {
+    let t = to_2x2(table)?;
+    ::inferust::contingency::mcnemar(t, correction)
+        .map(|r| McNemarResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            discordant_pairs: r.discordant_pairs,
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct CmhResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    common_odds_ratio: f64,
+    #[pyo3(get)]
+    strata: usize,
+}
+
+/// Cochran-Mantel-Haenszel common odds-ratio test across 2x2 strata.
+#[pyfunction]
+fn cochran_mantel_haenszel(strata: Vec<Vec<Vec<f64>>>) -> PyResult<CmhResult> {
+    let tables: PyResult<Vec<[[f64; 2]; 2]>> = strata.into_iter().map(to_2x2).collect();
+    let tables = tables?;
+    ::inferust::contingency::cochran_mantel_haenszel(&tables)
+        .map(|r| CmhResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            common_odds_ratio: r.common_odds_ratio,
+            strata: r.strata,
+        })
+        .map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Regression diagnostics
+// ═══════════════════════════════════════════════════════════════════════
+
+#[pyclass(module = "inferust")]
+struct VifResult {
+    #[pyo3(get)]
+    variable: String,
+    #[pyo3(get)]
+    r_squared: f64,
+    #[pyo3(get)]
+    vif: f64,
+}
+
+/// Variance inflation factors for each regressor column.
+#[pyfunction]
+#[pyo3(signature = (x, names=None))]
+fn variance_inflation_factors(
+    x: Vec<Vec<f64>>,
+    names: Option<Vec<String>>,
+) -> PyResult<Vec<VifResult>> {
+    ::inferust::diagnostics::variance_inflation_factors(&x, names.as_deref())
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| VifResult {
+                    variable: r.variable,
+                    r_squared: r.r_squared,
+                    vif: r.vif,
+                })
+                .collect()
+        })
+        .map_err(to_py_err)
+}
+
+#[pyclass(module = "inferust")]
+struct DiagnosticTestResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    f_statistic: Option<f64>,
+    #[pyo3(get)]
+    f_p_value: Option<f64>,
+}
+
+fn diagnostic_test_from_rust(r: ::inferust::diagnostics::DiagnosticTest) -> DiagnosticTestResult {
+    DiagnosticTestResult {
+        statistic: r.statistic,
+        p_value: r.p_value,
+        f_statistic: r.f_statistic,
+        f_p_value: r.f_p_value,
+    }
+}
+
+/// Breusch-Pagan test for heteroskedasticity.
+#[pyfunction]
+fn breusch_pagan(residuals: Vec<f64>, x: Vec<Vec<f64>>) -> PyResult<DiagnosticTestResult> {
+    ::inferust::diagnostics::breusch_pagan(&residuals, &x)
+        .map(diagnostic_test_from_rust)
+        .map_err(to_py_err)
+}
+
+/// White's test for heteroskedasticity.
+#[pyfunction]
+fn white_test(residuals: Vec<f64>, x: Vec<Vec<f64>>) -> PyResult<DiagnosticTestResult> {
+    ::inferust::diagnostics::white_test(&residuals, &x)
+        .map(diagnostic_test_from_rust)
+        .map_err(to_py_err)
+}
+
+/// Ramsey RESET test for functional-form misspecification.
+#[pyfunction]
+fn reset_test(y: Vec<f64>, x: Vec<Vec<f64>>, powers: Vec<u32>) -> PyResult<DiagnosticTestResult> {
+    ::inferust::diagnostics::reset_test(&y, &x, &powers)
+        .map(diagnostic_test_from_rust)
+        .map_err(to_py_err)
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -1514,5 +2616,62 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VarResult>()?;
     m.add_class::<PanelOls>()?;
     m.add_class::<DataFrame>()?;
+    m.add_class::<Sarima>()?;
+    m.add_class::<SarimaResult>()?;
+    m.add_class::<Sarimax>()?;
+    m.add_class::<SarimaxResult>()?;
+    m.add_class::<Vecm>()?;
+    m.add_class::<VecmResult>()?;
+    m.add_class::<Varmax>()?;
+    m.add_class::<VarmaxResult>()?;
+    m.add_class::<TTestResult>()?;
+    m.add_class::<ChiSqResult>()?;
+    m.add_class::<MannWhitneyResult>()?;
+    m.add_class::<KruskalWallisResult>()?;
+    m.add_class::<KsResult>()?;
+    m.add_class::<ShapiroWilkResult>()?;
+    m.add_class::<WilcoxonSignedRankResult>()?;
+    m.add_class::<SignTestResult>()?;
+    m.add_class::<AndersonDarlingResult>()?;
+    m.add_class::<LillieforsResult>()?;
+    m.add_class::<AnovaResult>()?;
+    m.add_class::<TwoWayAnovaRow>()?;
+    m.add_class::<TwoWayAnovaResult>()?;
+    m.add_class::<MultiTestResult>()?;
+    m.add_class::<TukeyComparison>()?;
+    m.add_class::<TukeyHsdResult>()?;
+    m.add_class::<WaldTestResult>()?;
+    m.add_class::<Table2x2Result>()?;
+    m.add_class::<McNemarResult>()?;
+    m.add_class::<CmhResult>()?;
+    m.add_class::<VifResult>()?;
+    m.add_class::<DiagnosticTestResult>()?;
+    m.add_function(wrap_pyfunction!(ttest_one_sample, m)?)?;
+    m.add_function(wrap_pyfunction!(ttest_two_sample, m)?)?;
+    m.add_function(wrap_pyfunction!(ttest_paired, m)?)?;
+    m.add_function(wrap_pyfunction!(chisq_goodness_of_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(chisq_independence, m)?)?;
+    m.add_function(wrap_pyfunction!(mann_whitney, m)?)?;
+    m.add_function(wrap_pyfunction!(kruskal_wallis, m)?)?;
+    m.add_function(wrap_pyfunction!(ks_one_sample, m)?)?;
+    m.add_function(wrap_pyfunction!(ks_two_sample, m)?)?;
+    m.add_function(wrap_pyfunction!(shapiro_wilk, m)?)?;
+    m.add_function(wrap_pyfunction!(wilcoxon_signed_rank, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_test, m)?)?;
+    m.add_function(wrap_pyfunction!(anderson_darling, m)?)?;
+    m.add_function(wrap_pyfunction!(lilliefors, m)?)?;
+    m.add_function(wrap_pyfunction!(anova_one_way, m)?)?;
+    m.add_function(wrap_pyfunction!(anova_two_way, m)?)?;
+    m.add_function(wrap_pyfunction!(multicomp_adjust, m)?)?;
+    m.add_function(wrap_pyfunction!(tukey_hsd, m)?)?;
+    m.add_function(wrap_pyfunction!(wald_linear, m)?)?;
+    m.add_function(wrap_pyfunction!(table2x2, m)?)?;
+    m.add_function(wrap_pyfunction!(odds_ratio_ci, m)?)?;
+    m.add_function(wrap_pyfunction!(mcnemar, m)?)?;
+    m.add_function(wrap_pyfunction!(cochran_mantel_haenszel, m)?)?;
+    m.add_function(wrap_pyfunction!(variance_inflation_factors, m)?)?;
+    m.add_function(wrap_pyfunction!(breusch_pagan, m)?)?;
+    m.add_function(wrap_pyfunction!(white_test, m)?)?;
+    m.add_function(wrap_pyfunction!(reset_test, m)?)?;
     Ok(())
 }

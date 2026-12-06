@@ -2,6 +2,32 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.3.0] - 2026-12-06
+
+### Added
+
+- **Remaining time-series and hypothesis-testing bindings** - the
+  `python/` package now also exposes `Sarima`, `Sarimax` (seasonal ARIMA,
+  with and without exogenous regressors), `Vecm` (Johansen cointegration),
+  and `Varmax` (vector ARMA with exogenous regressors and `.forecast`),
+  bringing the bound time-series surface to parity with the Rust crate's
+  `time_series` module.
+- **Hypothesis-testing module** - `ttest_one_sample`, `ttest_two_sample`,
+  `ttest_paired`, `chisq_goodness_of_fit`, `chisq_independence`,
+  `mann_whitney`, `kruskal_wallis`, `ks_one_sample`, `ks_two_sample`,
+  `shapiro_wilk`, `wilcoxon_signed_rank`, `sign_test`, `anderson_darling`,
+  `lilliefors`, `anova_one_way`, `anova_two_way`, `multicomp_adjust`
+  (Bonferroni/Holm/Benjamini-Hochberg/Benjamini-Yekutieli), `tukey_hsd`,
+  and `wald_linear`.
+- **Contingency-table statistics** - `table2x2`, `odds_ratio_ci`,
+  `mcnemar`, and `cochran_mantel_haenszel`.
+- **Regression diagnostics** - `variance_inflation_factors`,
+  `breusch_pagan`, `white_test`, and `reset_test`.
+
+  All built and verified end to end; 4 new pytest cases cover the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.2.0] - 2026-12-05
 
 ### Added

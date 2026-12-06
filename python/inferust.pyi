@@ -323,3 +323,322 @@ class DataFrame:
     def add_categorical_column(self, name: str, values: list[str]) -> None: ...
     def ols(self, formula: str) -> OlsResult: ...
     def glm(self, formula: str, family: str) -> object: ...
+
+class SarimaResult:
+    ar_coefficients: list[float]
+    ma_coefficients: list[float]
+    seasonal_ar: list[float]
+    seasonal_ma: list[float]
+    intercept: float
+    residuals: list[float]
+    fitted_values: list[float]
+    sigma2: float
+    log_likelihood: float
+    aic: float
+    bic: float
+    n: int
+    def forecast(self, history: list[float], steps: int) -> list[float]: ...
+
+class Sarima:
+    def __init__(
+        self,
+        p: int,
+        d: int,
+        q: int,
+        ps: int,
+        ds: int,
+        qs: int,
+        s: int,
+        exact_mle: bool = False,
+        max_iter: Optional[int] = None,
+    ) -> None: ...
+    def fit(self, y: list[float]) -> SarimaResult: ...
+
+class SarimaxResult:
+    exog_coefficients: list[float]
+    exog_names: list[str]
+    sarima: SarimaResult
+
+class Sarimax:
+    def __init__(
+        self,
+        p: int,
+        d: int,
+        q: int,
+        ps: int,
+        ds: int,
+        qs: int,
+        s: int,
+        exact_mle: bool = False,
+        max_iter: Optional[int] = None,
+    ) -> None: ...
+    def fit(self, y: list[float], x: list[list[float]]) -> SarimaxResult: ...
+
+class VecmResult:
+    eigenvalues: list[float]
+    beta: list[list[float]]
+    alpha: list[list[float]]
+    gamma: list[list[list[float]]]
+    trace_statistics: list[float]
+    k: int
+    rank: int
+    n: int
+
+class Vecm:
+    def __init__(self, lags: int, rank: int) -> None: ...
+    def fit(self, series: list[list[float]]) -> VecmResult: ...
+
+class VarmaxResult:
+    coefficients: list[list[float]]
+    ma_coefficients: list[list[list[float]]]
+    sigma: list[list[float]]
+    residuals: list[list[float]]
+    k: int
+    k_x: int
+    lags: int
+    ma_lags: int
+    n: int
+    log_likelihood: float
+    aic: float
+    bic: float
+    def forecast(
+        self, history: list[list[float]], exog_future: list[list[float]]
+    ) -> list[list[float]]: ...
+
+class Varmax:
+    def __init__(self, lags: int, ma_lags: int = 0) -> None: ...
+    def fit(
+        self, series: list[list[float]], exog: list[list[float]]
+    ) -> VarmaxResult: ...
+
+class TTestResult:
+    statistic: float
+    p_value: float
+    df: float
+    mean_diff: float
+    conf_interval: tuple[float, float]
+    test_name: str
+
+def ttest_one_sample(data: list[float], mu: float) -> TTestResult: ...
+def ttest_two_sample(a: list[float], b: list[float]) -> TTestResult: ...
+def ttest_paired(before: list[float], after: list[float]) -> TTestResult: ...
+
+class ChiSqResult:
+    statistic: float
+    p_value: float
+    df: float
+
+def chisq_goodness_of_fit(
+    observed: list[float], expected: Optional[list[float]] = None
+) -> ChiSqResult: ...
+def chisq_independence(table: list[list[float]]) -> ChiSqResult: ...
+
+class MannWhitneyResult:
+    u_statistic: float
+    p_value: float
+    n1: int
+    n2: int
+
+def mann_whitney(a: list[float], b: list[float]) -> MannWhitneyResult: ...
+
+class KruskalWallisResult:
+    h_statistic: float
+    p_value: float
+    df: int
+    group_sizes: list[int]
+
+def kruskal_wallis(groups: list[list[float]]) -> KruskalWallisResult: ...
+
+class KsResult:
+    statistic: float
+    p_value: float
+    n: int
+
+def ks_one_sample(
+    data: list[float], mean: Optional[float] = None, std: Optional[float] = None
+) -> KsResult: ...
+def ks_two_sample(a: list[float], b: list[float]) -> KsResult: ...
+
+class ShapiroWilkResult:
+    w_statistic: float
+    p_value: float
+    n: int
+
+def shapiro_wilk(data: list[float]) -> ShapiroWilkResult: ...
+
+class WilcoxonSignedRankResult:
+    w_plus: float
+    w_minus: float
+    statistic: float
+    p_value: float
+    n: int
+
+def wilcoxon_signed_rank(
+    a: list[float], b: list[float]
+) -> WilcoxonSignedRankResult: ...
+
+class SignTestResult:
+    positives: int
+    negatives: int
+    zeros: int
+    p_value: float
+
+def sign_test(a: list[float], b: list[float]) -> SignTestResult: ...
+
+class AndersonDarlingResult:
+    statistic: float
+    adjusted: float
+    p_value: float
+    n: int
+
+def anderson_darling(data: list[float]) -> AndersonDarlingResult: ...
+
+class LillieforsResult:
+    statistic: float
+    p_value: float
+    n: int
+
+def lilliefors(data: list[float]) -> LillieforsResult: ...
+
+class AnovaResult:
+    f_statistic: float
+    p_value: float
+    df_between: float
+    df_within: float
+    ss_between: float
+    ss_within: float
+    ms_between: float
+    ms_within: float
+
+def anova_one_way(groups: list[list[float]]) -> AnovaResult: ...
+
+class TwoWayAnovaRow:
+    source: str
+    df: float
+    sum_sq: float
+    mean_sq: float
+    f_statistic: float
+    p_value: float
+
+class TwoWayAnovaResult:
+    rows: list[TwoWayAnovaRow]
+    residual_df: float
+    residual_ss: float
+    residual_ms: float
+    ss_type: str
+
+def anova_two_way(
+    y: list[float],
+    factor_a: list[str],
+    factor_b: list[str],
+    ss_type: str = "2",
+) -> TwoWayAnovaResult: ...
+
+class MultiTestResult:
+    reject: list[bool]
+    p_values_corrected: list[float]
+    alpha: float
+    method: str
+    alpha_bonferroni: float
+    alpha_sidak: float
+
+def multicomp_adjust(
+    p_values: list[float], alpha: float, method: str
+) -> MultiTestResult: ...
+
+class TukeyComparison:
+    group_a: str
+    group_b: str
+    mean_diff: float
+    std_error: float
+    q_statistic: float
+    p_value: float
+    conf_low: float
+    conf_high: float
+    reject: bool
+
+class TukeyHsdResult:
+    comparisons: list[TukeyComparison]
+    alpha: float
+    df_within: float
+    mse_within: float
+    q_critical: float
+
+def tukey_hsd(
+    groups: list[list[float]],
+    alpha: float = 0.05,
+    names: Optional[list[str]] = None,
+) -> TukeyHsdResult: ...
+
+class WaldTestResult:
+    chi2_statistic: float
+    chi2_p_value: float
+    f_statistic: float
+    f_p_value: float
+    df_num: int
+    df_den: Optional[int]
+    r_beta: list[float]
+    q: list[float]
+
+def wald_linear(
+    beta: list[float],
+    cov: list[list[float]],
+    r: list[list[float]],
+    q: list[float],
+    df_resid: Optional[int] = None,
+) -> WaldTestResult: ...
+
+class Table2x2Result:
+    a: float
+    b: float
+    c: float
+    d: float
+    odds_ratio: float
+    risk_ratio: float
+    risk_difference: float
+    log_odds_ratio_se: float
+
+def table2x2(table: list[list[float]]) -> Table2x2Result: ...
+def odds_ratio_ci(table: list[list[float]], alpha: float) -> tuple[float, float]: ...
+
+class McNemarResult:
+    statistic: float
+    p_value: float
+    discordant_pairs: float
+
+def mcnemar(table: list[list[float]], correction: bool = True) -> McNemarResult: ...
+
+class CmhResult:
+    statistic: float
+    p_value: float
+    common_odds_ratio: float
+    strata: int
+
+def cochran_mantel_haenszel(
+    strata: list[list[list[float]]],
+) -> CmhResult: ...
+
+class VifResult:
+    variable: str
+    r_squared: float
+    vif: float
+
+def variance_inflation_factors(
+    x: list[list[float]], names: Optional[list[str]] = None
+) -> list[VifResult]: ...
+
+class DiagnosticTestResult:
+    statistic: float
+    p_value: float
+    f_statistic: Optional[float]
+    f_p_value: Optional[float]
+
+def breusch_pagan(
+    residuals: list[float], x: list[list[float]]
+) -> DiagnosticTestResult: ...
+def white_test(
+    residuals: list[float], x: list[list[float]]
+) -> DiagnosticTestResult: ...
+def reset_test(
+    y: list[float], x: list[list[float]], powers: list[int]
+) -> DiagnosticTestResult: ...
