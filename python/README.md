@@ -95,6 +95,18 @@ sarimax_result = inferust.Sarimax(p=1, d=0, q=0, ps=0, ds=1, qs=0, s=12).fit(y, 
 vecm_result = inferust.Vecm(lags=1, rank=1).fit([y1, y2])
 varmax_result = inferust.Varmax(lags=1).fit([y1, y2], exog)
 
+# VAR orthogonalized impulse responses
+irf = var_result.impulse_response(periods=10)
+
+# Time series diagnostics: ACF/PACF, Ljung-Box, ADF, KPSS, Granger, Engle-Granger
+inferust.acf(y, max_lag=10)
+inferust.pacf(y, max_lag=10)
+inferust.ljung_box(y, max_lag=10)
+inferust.adf_test(y, lags=1)
+inferust.kpss_test(y, lags=4, trend=False)
+inferust.granger_causality(y, x, lag=2)
+inferust.engle_granger(y, x, lags=1)
+
 # Panel fixed effects
 result = inferust.PanelOls().fit_entity_fe(x, y, entities)
 

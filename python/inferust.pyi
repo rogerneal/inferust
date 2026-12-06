@@ -441,10 +441,62 @@ class VarResult:
     def forecast(
         self, history: list[list[float]], steps: int
     ) -> list[list[float]]: ...
+    def impulse_response(self, periods: int) -> list[list[list[float]]]: ...
 
 class Var:
     def __init__(self, lags: int) -> None: ...
     def fit(self, series: list[list[float]]) -> VarResult: ...
+
+def acf(series: list[float], max_lag: int) -> list[float]: ...
+def pacf(
+    series: list[float], max_lag: int, method: str = "yule_walker"
+) -> list[float]: ...
+
+class LjungBoxResult:
+    lag: int
+    statistic: float
+    p_value: float
+
+def ljung_box(series: list[float], max_lag: int) -> list[LjungBoxResult]: ...
+
+class AdfResult:
+    statistic: float
+    p_value: float
+    lags: int
+    n: int
+    critical_values: tuple[float, float, float]
+
+def adf_test(y: list[float], lags: int) -> AdfResult: ...
+
+class KpssResult:
+    statistic: float
+    lags: int
+    n: int
+    critical_values: tuple[float, float, float]
+    trend: bool
+
+def kpss_test(y: list[float], lags: int, trend: bool = False) -> KpssResult: ...
+
+class GrangerCausalityResult:
+    lag: int
+    f_statistic: float
+    p_value: float
+    ssr_restricted: float
+    ssr_unrestricted: float
+    df_num: int
+    df_den: int
+
+def granger_causality(y: list[float], x: list[float], lag: int) -> GrangerCausalityResult: ...
+
+class EngleGrangerResult:
+    stage1_coefficients: list[float]
+    stage1_residuals: list[float]
+    adf_statistic: float
+    adf_lags: int
+    p_value: float
+    critical_values: tuple[float, float, float]
+
+def engle_granger(y: list[float], x: list[float], lags: int) -> EngleGrangerResult: ...
 
 class PanelOls:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...

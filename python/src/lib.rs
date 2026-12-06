@@ -1744,6 +1744,12 @@ impl VarResult {
     fn forecast(&self, history: Vec<Vec<f64>>, steps: usize) -> PyResult<Vec<Vec<f64>>> {
         self.inner.forecast(&history, steps).map_err(to_py_err)
     }
+
+    /// Orthogonalized impulse responses for `periods` horizons (Cholesky
+    /// identification). Returns `irf[horizon][shocked_var][response_var]`.
+    fn impulse_response(&self, periods: usize) -> PyResult<Vec<Vec<Vec<f64>>>> {
+        self.inner.impulse_response(periods).map_err(to_py_err)
+    }
 }
 
 /// VAR(p) model for k-variate time series: each variable regressed on p lags
@@ -2836,6 +2842,205 @@ impl Varmax {
             inner: result,
         })
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Time series diagnostics: ACF/PACF, Ljung-Box, ADF, KPSS, Granger, Engle-Granger
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Sample autocorrelation function for lags 0 to `max_lag` (element 0 is always 1.0).
+#[pyfunction]
+fn acf(series: Vec<f64>, max_lag: usize) -> PyResult<Vec<f64>> {
+    ::inferust::time_series::acf(&series, max_lag).map_err(to_py_err)
+}
+
+/// Sample partial autocorrelation function for lags 0 to `max_lag`.
+///
+/// `method` is one of `"ols"`, `"durbin_levinson"`, or `"yule_walker"`
+/// (default; matches statsmodels `method="ywm"`).
+#[pyfunction]
+#[pyo3(signature = (series, max_lag, method="yule_walker"))]
+fn pacf(series: Vec<f64>, max_lag: usize, method: &str) -> PyResult<Vec<f64>> {
+    let method = match method.to_lowercase().as_str() {
+        "ols" => ::inferust::time_series::PacfMethod::Ols,
+        "durbin_levinson" => ::inferust::time_series::PacfMethod::DurbinLevinson,
+        "yule_walker" => ::inferust::time_series::PacfMethod::YuleWalker,
+        other => {
+            return Err(to_py_err(format!(
+                "unknown PACF method '{other}', expected 'ols', 'durbin_levinson', or 'yule_walker'"
+            )))
+        }
+    };
+    ::inferust::time_series::pacf_with_method(&series, max_lag, method).map_err(to_py_err)
+}
+
+/// Result of a single-lag Ljung-Box test.
+#[pyclass(module = "inferust")]
+struct LjungBoxResult {
+    #[pyo3(get)]
+    lag: usize,
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+}
+
+/// Ljung-Box test for autocorrelation at each lag from 1 to `max_lag`.
+#[pyfunction]
+fn ljung_box(series: Vec<f64>, max_lag: usize) -> PyResult<Vec<LjungBoxResult>> {
+    ::inferust::time_series::ljung_box(&series, max_lag)
+        .map(|rs| {
+            rs.into_iter()
+                .map(|r| LjungBoxResult {
+                    lag: r.lag,
+                    statistic: r.statistic,
+                    p_value: r.p_value,
+                })
+                .collect()
+        })
+        .map_err(to_py_err)
+}
+
+/// Result of an Augmented Dickey-Fuller unit root test.
+#[pyclass(module = "inferust")]
+struct AdfResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    lags: usize,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    critical_values: (f64, f64, f64),
+}
+
+/// Augmented Dickey-Fuller unit root test. H0: the series has a unit root.
+/// `lags = 0` gives the simple Dickey-Fuller test.
+#[pyfunction]
+fn adf_test(y: Vec<f64>, lags: usize) -> PyResult<AdfResult> {
+    ::inferust::time_series::adf_test(&y, lags)
+        .map(|r| AdfResult {
+            statistic: r.statistic,
+            p_value: r.p_value,
+            lags: r.lags,
+            n: r.n,
+            critical_values: (
+                r.critical_values[0],
+                r.critical_values[1],
+                r.critical_values[2],
+            ),
+        })
+        .map_err(to_py_err)
+}
+
+/// Result of a KPSS stationarity test.
+#[pyclass(module = "inferust")]
+struct KpssResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    lags: usize,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    critical_values: (f64, f64, f64),
+    #[pyo3(get)]
+    trend: bool,
+}
+
+/// KPSS stationarity test. H0: the series is stationary. Set `trend=True`
+/// for the trend-stationarity variant.
+#[pyfunction]
+#[pyo3(signature = (y, lags, trend=false))]
+fn kpss_test(y: Vec<f64>, lags: usize, trend: bool) -> PyResult<KpssResult> {
+    ::inferust::time_series::kpss_test(&y, lags, trend)
+        .map(|r| KpssResult {
+            statistic: r.statistic,
+            lags: r.lags,
+            n: r.n,
+            critical_values: (
+                r.critical_values[0],
+                r.critical_values[1],
+                r.critical_values[2],
+            ),
+            trend: r.trend,
+        })
+        .map_err(to_py_err)
+}
+
+/// Result of a Granger causality test.
+#[pyclass(module = "inferust")]
+struct GrangerCausalityResult {
+    #[pyo3(get)]
+    lag: usize,
+    #[pyo3(get)]
+    f_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    ssr_restricted: f64,
+    #[pyo3(get)]
+    ssr_unrestricted: f64,
+    #[pyo3(get)]
+    df_num: usize,
+    #[pyo3(get)]
+    df_den: usize,
+}
+
+/// Granger causality test: does `x` Granger-cause `y` at `lag` lags?
+#[pyfunction]
+fn granger_causality(y: Vec<f64>, x: Vec<f64>, lag: usize) -> PyResult<GrangerCausalityResult> {
+    ::inferust::time_series::granger_causality(&y, &x, lag)
+        .map(|r| GrangerCausalityResult {
+            lag: r.lag,
+            f_statistic: r.f_statistic,
+            p_value: r.p_value,
+            ssr_restricted: r.ssr_restricted,
+            ssr_unrestricted: r.ssr_unrestricted,
+            df_num: r.df_num,
+            df_den: r.df_den,
+        })
+        .map_err(to_py_err)
+}
+
+/// Result of an Engle-Granger two-step cointegration test.
+#[pyclass(module = "inferust")]
+struct EngleGrangerResult {
+    #[pyo3(get)]
+    stage1_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    stage1_residuals: Vec<f64>,
+    #[pyo3(get)]
+    adf_statistic: f64,
+    #[pyo3(get)]
+    adf_lags: usize,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    critical_values: (f64, f64, f64),
+}
+
+/// Engle-Granger two-step cointegration test for a single regressor.
+/// `lags` controls the augmentation lags in the second-stage ADF regression
+/// on the residuals (`0` for a plain Dickey-Fuller specification).
+#[pyfunction]
+fn engle_granger(y: Vec<f64>, x: Vec<f64>, lags: usize) -> PyResult<EngleGrangerResult> {
+    ::inferust::time_series::engle_granger(&y, &x, lags)
+        .map(|r| EngleGrangerResult {
+            stage1_coefficients: r.stage1_coefficients,
+            stage1_residuals: r.stage1_residuals,
+            adf_statistic: r.adf_statistic,
+            adf_lags: r.adf_lags,
+            p_value: r.p_value,
+            critical_values: (
+                r.critical_values[0],
+                r.critical_values[1],
+                r.critical_values[2],
+            ),
+        })
+        .map_err(to_py_err)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -5212,6 +5417,18 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ArimaResult>()?;
     m.add_class::<Var>()?;
     m.add_class::<VarResult>()?;
+    m.add_function(wrap_pyfunction!(acf, m)?)?;
+    m.add_function(wrap_pyfunction!(pacf, m)?)?;
+    m.add_class::<LjungBoxResult>()?;
+    m.add_function(wrap_pyfunction!(ljung_box, m)?)?;
+    m.add_class::<AdfResult>()?;
+    m.add_function(wrap_pyfunction!(adf_test, m)?)?;
+    m.add_class::<KpssResult>()?;
+    m.add_function(wrap_pyfunction!(kpss_test, m)?)?;
+    m.add_class::<GrangerCausalityResult>()?;
+    m.add_function(wrap_pyfunction!(granger_causality, m)?)?;
+    m.add_class::<EngleGrangerResult>()?;
+    m.add_function(wrap_pyfunction!(engle_granger, m)?)?;
     m.add_class::<PanelOls>()?;
     m.add_class::<PanelReResult>()?;
     m.add_class::<HausmanResult>()?;

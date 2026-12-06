@@ -2,6 +2,22 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.13.0] - 2026-12-06
+
+### Added
+
+- **Time series diagnostics, newly bound from `inferust::time_series`**:
+  `acf`, `pacf` (with `method="ols"/"durbin_levinson"/"yule_walker"`),
+  `ljung_box`, `adf_test` (Augmented Dickey-Fuller), `kpss_test`,
+  `granger_causality`, and `engle_granger` (cointegration). These were
+  documented in the crate's own module table and README as part of the
+  time-series surface but had no Python bindings at all.
+- **`VarResult.impulse_response(periods)`** - orthogonalized impulse
+  responses (Cholesky identification), previously unbound.
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.12.0] - 2026-12-06
 
 ### Added

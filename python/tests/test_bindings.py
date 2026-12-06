@@ -624,3 +624,47 @@ def test_multinomial_ordered_logit_predict_proba_and_survival_extras():
     lr = inferust.log_rank_test(times1, events1, times2, events2)
     assert math.isfinite(lr.statistic)
     assert 0.0 <= lr.p_value <= 1.0
+
+
+def test_time_series_diagnostics():
+    import random
+
+    random.seed(6)
+    n = 80
+    y = [math.sin(i / 5.0) + random.gauss(0, 0.2) for i in range(n)]
+    x = [math.sin((i - 1) / 5.0) + random.gauss(0, 0.2) for i in range(n)]
+
+    acf_vals = inferust.acf(y, 5)
+    assert len(acf_vals) == 6
+    assert acf_vals[0] == 1.0
+
+    pacf_vals = inferust.pacf(y, 5)
+    assert len(pacf_vals) == 6
+    pacf_ols = inferust.pacf(y, 5, method="ols")
+    assert len(pacf_ols) == 6
+
+    lb_results = inferust.ljung_box(y, 5)
+    assert len(lb_results) == 5
+    assert all(math.isfinite(r.statistic) and 0.0 <= r.p_value <= 1.0 for r in lb_results)
+
+    adf = inferust.adf_test(y, 2)
+    assert math.isfinite(adf.statistic)
+    assert len(adf.critical_values) == 3
+
+    kpss = inferust.kpss_test(y, 4, trend=False)
+    assert math.isfinite(kpss.statistic)
+    assert kpss.trend is False
+
+    gc = inferust.granger_causality(y, x, 2)
+    assert math.isfinite(gc.f_statistic)
+    assert gc.df_num == 2
+
+    eg = inferust.engle_granger(y, x, 1)
+    assert math.isfinite(eg.adf_statistic)
+    assert len(eg.critical_values) == 3
+
+    var_result = inferust.Var(lags=1).fit([y, x])
+    irf = var_result.impulse_response(3)
+    assert len(irf) == 3
+    assert len(irf[0]) == 2
+    assert len(irf[0][0]) == 2
