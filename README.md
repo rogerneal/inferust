@@ -212,15 +212,47 @@ deterministic synthetic data (`cargo run --release --example bench_all` /
 See [bench/README.md](bench/README.md) for full commands and Docker-based
 reproducible runs.
 
-**inferust vs statsmodels (same synthetic data, Apple Silicon, release build):**
+**inferust vs statsmodels (same synthetic data, 10,000 rows, release build,
+measured 2026-12-06 via `cargo run --release --example bench_all` /
+`scripts/bench_all_statsmodels.py` on this machine):**
 
-| Case | inferust median | statsmodels median | Notes |
-|------|----------------:|-------------------:|-------|
-| OLS 10k × 8 (Cholesky) | 0.769 ms | 2.492 ms | ~3.2× faster on this machine |
-| OLS 10k × 8 (SVD) | 2.474 ms | 2.492 ms | Comparable when both use SVD-class paths |
+| Estimator | inferust median | statsmodels median | Result |
+|---|---:|---:|---|
+| ols | 1.028 ms | 2.071 ms | 2.0× faster |
+| wls | 0.782 ms | 1.055 ms | 1.3× faster |
+| ridge | 0.457 ms | 0.836 ms | 1.8× faster |
+| lasso | 0.521 ms | 3.448 ms | 6.6× faster |
+| elastic_net | 0.487 ms | 4.823 ms | 9.9× faster |
+| quantile_reg | 181.650 ms | 31.534 ms | 5.8× **slower** |
+| rolling_ols | 39.398 ms | 592.434 ms | 15.0× faster |
+| recursive_ols | 2.237 ms | 48.715 ms | 21.8× faster |
+| fgls | 3.327 ms | 3.429 ms | ~parity |
+| robust_lm | 6.658 ms | 21.533 ms | 3.2× faster |
+| logistic | 4.609 ms | 8.909 ms | 1.9× faster |
+| poisson | 4.685 ms | 7.273 ms | 1.6× faster |
+| gamma_glm | 654.497 ms | 8.613 ms | 76.0× **slower** |
+| probit | 3.614 ms | 9.799 ms | 2.7× faster |
+| neg_binomial | 9.999 ms | 64.302 ms | 6.4× faster |
+| mnlogit | 10.892 ms | 10.443 ms | ~parity |
+| ordered_logit | 946.499 ms | 199.898 ms | 4.7× **slower** |
+| zip | 35.046 ms | 51.134 ms | 1.5× faster |
+| gee | 8.534 ms | 101.404 ms | 11.9× faster |
+| mixed_lm | 171.537 ms | 645.282 ms | 3.8× faster |
+| kaplan_meier | 1.235 ms | 10.348 ms | 8.4× faster |
+| cox_ph | 3.925 ms | 461.522 ms | 117.6× faster |
+| ttest_2samp | 0.024 ms | 0.527 ms | 22.0× faster |
+| mann_whitney | 0.044 ms | 0.583 ms | 13.2× faster |
 
-Numbers vary by machine and BLAS/LAPACK — treat them as a local smoke check, not
-a universal claim.
+Most estimators are faster than statsmodels, several substantially so, but this
+is not universal: **`gamma_glm`, `ordered_logit`, and `quantile_reg` are
+currently slower**, by a wide margin for `gamma_glm` in particular. These are
+real, unoptimized paths (not measurement noise - rerun the scripts yourself to
+confirm) and are open follow-up work, not something to paper over.
+
+Numbers vary by machine and BLAS/LAPACK — treat this as a local smoke check,
+not a universal claim, and reproduce it on your own hardware before relying on
+it. See [bench/README.md](bench/README.md) for full commands and Docker-based
+reproducible runs.
 
 ---
 

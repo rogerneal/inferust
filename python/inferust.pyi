@@ -13,6 +13,7 @@ class OlsResult:
     f_p_value: float
     aic: float
     bic: float
+    ssr: float
     condition_number: float
     fitted_values: list[float]
     residuals: list[float]
@@ -446,10 +447,20 @@ class ArimaResult:
     d: int
     q: int
     def forecast(self, history: list[float], steps: int) -> list[float]: ...
+    def forecast_with_ci(
+        self, history: list[float], steps: int, alpha: float
+    ) -> ForecastResult: ...
 
 class Arima:
     def __init__(self, p: int, d: int, q: int, exact_mle: bool = False) -> None: ...
     def fit(self, y: list[float]) -> ArimaResult: ...
+
+class ForecastResult:
+    mean: list[float]
+    se: list[float]
+    lower: list[float]
+    upper: list[float]
+    alpha: float
 
 class VarResult:
     coefficients: list[list[float]]
@@ -463,10 +474,25 @@ class VarResult:
         self, history: list[list[float]], steps: int
     ) -> list[list[float]]: ...
     def impulse_response(self, periods: int) -> list[list[list[float]]]: ...
+    def forecast_with_ci(
+        self, history: list[list[float]], steps: int, alpha: float
+    ) -> list[ForecastResult]: ...
 
 class Var:
     def __init__(self, lags: int) -> None: ...
     def fit(self, series: list[list[float]]) -> VarResult: ...
+
+def sarima_forecast_standard_errors(
+    ar: list[float],
+    ma: list[float],
+    d: int,
+    seasonal_ar: list[float],
+    seasonal_ma: list[float],
+    ds: int,
+    s: int,
+    sigma2: float,
+    steps: int,
+) -> list[float]: ...
 
 def acf(series: list[float], max_lag: int) -> list[float]: ...
 def pacf(
@@ -637,6 +663,9 @@ class SarimaResult:
     bic: float
     n: int
     def forecast(self, history: list[float], steps: int) -> list[float]: ...
+    def forecast_with_ci(
+        self, history: list[float], steps: int, alpha: float
+    ) -> ForecastResult: ...
 
 class Sarima:
     def __init__(
@@ -1150,6 +1179,15 @@ class ExponentialSmoothing:
     def smoothing_trend(self, beta: Optional[float] = None) -> None: ...
     def smoothing_seasonal(self, gamma: Optional[float] = None) -> None: ...
     def damping_trend(self, phi: Optional[float] = None) -> None: ...
+    def initial_level(self, level: Optional[float] = None) -> None: ...
+    def initial_trend(self, trend: Optional[float] = None) -> None: ...
+    def initial_seasonal(self, seasonal: Optional[list[float]] = None) -> None: ...
+    def fit(self, y: list[float]) -> ExponentialSmoothingResult: ...
+
+class SimpleExpSmoothing:
+    def __init__(self) -> None: ...
+    def smoothing_level(self, alpha: Optional[float] = None) -> None: ...
+    def initial_level(self, level: Optional[float] = None) -> None: ...
     def fit(self, y: list[float]) -> ExponentialSmoothingResult: ...
 
 class DecompositionResult:

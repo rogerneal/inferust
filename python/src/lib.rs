@@ -56,6 +56,8 @@ struct OlsResult {
     #[pyo3(get)]
     bic: f64,
     #[pyo3(get)]
+    ssr: f64,
+    #[pyo3(get)]
     condition_number: f64,
     #[pyo3(get)]
     fitted_values: Vec<f64>,
@@ -1784,6 +1786,32 @@ struct ArimaResult {
     inner: ::inferust::time_series::ArimaResult,
 }
 
+/// Point forecast, standard errors, and confidence interval bounds for one
+/// variable over a sequence of horizons.
+#[pyclass(module = "inferust")]
+struct ForecastResult {
+    #[pyo3(get)]
+    mean: Vec<f64>,
+    #[pyo3(get)]
+    se: Vec<f64>,
+    #[pyo3(get)]
+    lower: Vec<f64>,
+    #[pyo3(get)]
+    upper: Vec<f64>,
+    #[pyo3(get)]
+    alpha: f64,
+}
+
+fn forecast_result_from_rust(result: ::inferust::time_series::ForecastResult) -> ForecastResult {
+    ForecastResult {
+        mean: result.mean,
+        se: result.se,
+        lower: result.lower,
+        upper: result.upper,
+        alpha: result.alpha,
+    }
+}
+
 #[pymethods]
 impl ArimaResult {
     /// Forecast `steps` observations ahead on the original (un-differenced) scale.
@@ -1791,6 +1819,20 @@ impl ArimaResult {
     /// `history` should be the full original series passed to `Arima.fit`.
     fn forecast(&self, history: Vec<f64>, steps: usize) -> PyResult<Vec<f64>> {
         self.inner.forecast(&history, steps).map_err(to_py_err)
+    }
+
+    /// Forecast with standard errors and `1 - alpha` confidence intervals on
+    /// the original (un-differenced) scale.
+    fn forecast_with_ci(
+        &self,
+        history: Vec<f64>,
+        steps: usize,
+        alpha: f64,
+    ) -> PyResult<ForecastResult> {
+        self.inner
+            .forecast_with_ci(&history, steps, alpha)
+            .map(forecast_result_from_rust)
+            .map_err(to_py_err)
     }
 }
 
@@ -1876,6 +1918,20 @@ impl VarResult {
     /// identification). Returns `irf[horizon][shocked_var][response_var]`.
     fn impulse_response(&self, periods: usize) -> PyResult<Vec<Vec<Vec<f64>>>> {
         self.inner.impulse_response(periods).map_err(to_py_err)
+    }
+
+    /// Forecast each variable with standard errors and `1 - alpha`
+    /// confidence intervals. Returns one [`ForecastResult`] per variable.
+    fn forecast_with_ci(
+        &self,
+        history: Vec<Vec<f64>>,
+        steps: usize,
+        alpha: f64,
+    ) -> PyResult<Vec<ForecastResult>> {
+        self.inner
+            .forecast_with_ci(&history, steps, alpha)
+            .map(|results| results.into_iter().map(forecast_result_from_rust).collect())
+            .map_err(to_py_err)
     }
 }
 
@@ -2140,6 +2196,7 @@ fn ols_result_from_rust(result: ::inferust::regression::OlsResult) -> OlsResult 
         f_p_value: result.f_p_value,
         aic: result.aic,
         bic: result.bic,
+        ssr: result.ssr,
         condition_number: result.condition_number,
         fitted_values: result.fitted_values.clone(),
         residuals: result.residuals.clone(),
@@ -2668,6 +2725,20 @@ impl SarimaResult {
     /// Forecast `steps` observations ahead on the original (un-differenced) scale.
     fn forecast(&self, history: Vec<f64>, steps: usize) -> PyResult<Vec<f64>> {
         self.inner.forecast(&history, steps).map_err(to_py_err)
+    }
+
+    /// Forecast with standard errors and `1 - alpha` confidence intervals on
+    /// the original scale.
+    fn forecast_with_ci(
+        &self,
+        history: Vec<f64>,
+        steps: usize,
+        alpha: f64,
+    ) -> PyResult<ForecastResult> {
+        self.inner
+            .forecast_with_ci(&history, steps, alpha)
+            .map(forecast_result_from_rust)
+            .map_err(to_py_err)
     }
 }
 
@@ -4805,6 +4876,9 @@ struct ExponentialSmoothing {
     beta: Option<f64>,
     gamma: Option<f64>,
     phi: Option<f64>,
+    initial_level: Option<f64>,
+    initial_trend: Option<f64>,
+    initial_seasonal: Option<Vec<f64>>,
 }
 
 #[pymethods]
@@ -4846,6 +4920,21 @@ impl ExponentialSmoothing {
         self.phi = phi;
     }
 
+    #[pyo3(signature = (level=None))]
+    fn initial_level(&mut self, level: Option<f64>) {
+        self.initial_level = level;
+    }
+
+    #[pyo3(signature = (trend=None))]
+    fn initial_trend(&mut self, trend: Option<f64>) {
+        self.initial_trend = trend;
+    }
+
+    #[pyo3(signature = (seasonal=None))]
+    fn initial_seasonal(&mut self, seasonal: Option<Vec<f64>>) {
+        self.initial_seasonal = seasonal;
+    }
+
     fn fit(&self, y: Vec<f64>) -> PyResult<ExponentialSmoothingResult> {
         let mut model = ::inferust::smoothing::ExponentialSmoothing::new();
         if self.trend {
@@ -4866,6 +4955,60 @@ impl ExponentialSmoothing {
         }
         if let Some(p) = self.phi {
             model = model.damping_trend(p);
+        }
+        if let Some(l) = self.initial_level {
+            model = model.initial_level(l);
+        }
+        if let Some(t) = self.initial_trend {
+            model = model.initial_trend(t);
+        }
+        if let Some(s) = &self.initial_seasonal {
+            model = model.initial_seasonal(s.clone());
+        }
+        model
+            .fit(&y)
+            .map(exp_smoothing_result_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+/// Simple exponential smoothing (level only).
+///
+/// >>> import inferust
+/// >>> model = inferust.SimpleExpSmoothing()
+/// >>> result = model.fit(y)
+/// >>> result.forecast(5)
+#[pyclass(module = "inferust")]
+#[derive(Default)]
+struct SimpleExpSmoothing {
+    alpha: Option<f64>,
+    initial_level: Option<f64>,
+}
+
+#[pymethods]
+impl SimpleExpSmoothing {
+    #[new]
+    fn new() -> Self {
+        SimpleExpSmoothing::default()
+    }
+
+    #[pyo3(signature = (alpha=None))]
+    fn smoothing_level(&mut self, alpha: Option<f64>) {
+        self.alpha = alpha;
+    }
+
+    #[pyo3(signature = (level=None))]
+    fn initial_level(&mut self, level: Option<f64>) {
+        self.initial_level = level;
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<ExponentialSmoothingResult> {
+        let mut model = ::inferust::smoothing::SimpleExpSmoothing::new();
+        if let Some(a) = self.alpha {
+            model = model.smoothing_level(a);
+        }
+        if let Some(l) = self.initial_level {
+            model = model.initial_level(l);
         }
         model
             .fit(&y)
@@ -5164,6 +5307,38 @@ fn noncentral_t_cdf(t: f64, df: f64, nc: f64) -> PyResult<f64> {
 #[pyfunction]
 fn noncentral_f_cdf(f: f64, df1: f64, df2: f64, nc: f64) -> PyResult<f64> {
     ::inferust::power::noncentral_f_cdf(f, df1, df2, nc).map_err(to_py_err)
+}
+
+/// Forecast standard errors for a SARIMA(p,d,q)(P,D,Q,s) process with known
+/// parameters, for horizons `1..=steps`. Pass `s=1` and empty seasonal slices
+/// (`ds=0`) for plain ARIMA. Matches
+/// `statsmodels SARIMAX(...).filter(params).get_forecast(steps).se_mean`.
+#[pyfunction]
+#[pyo3(signature = (ar, ma, d, seasonal_ar, seasonal_ma, ds, s, sigma2, steps))]
+#[allow(clippy::too_many_arguments)]
+fn sarima_forecast_standard_errors(
+    ar: Vec<f64>,
+    ma: Vec<f64>,
+    d: usize,
+    seasonal_ar: Vec<f64>,
+    seasonal_ma: Vec<f64>,
+    ds: usize,
+    s: usize,
+    sigma2: f64,
+    steps: usize,
+) -> PyResult<Vec<f64>> {
+    ::inferust::time_series::sarima_forecast_standard_errors(
+        &ar,
+        &ma,
+        d,
+        &seasonal_ar,
+        &seasonal_ma,
+        ds,
+        s,
+        sigma2,
+        steps,
+    )
+    .map_err(to_py_err)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -5581,6 +5756,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ArimaResult>()?;
     m.add_class::<Var>()?;
     m.add_class::<VarResult>()?;
+    m.add_class::<ForecastResult>()?;
+    m.add_function(wrap_pyfunction!(sarima_forecast_standard_errors, m)?)?;
     m.add_function(wrap_pyfunction!(acf, m)?)?;
     m.add_function(wrap_pyfunction!(pacf, m)?)?;
     m.add_class::<LjungBoxResult>()?;
@@ -5688,6 +5865,7 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(describe, m)?)?;
     m.add_class::<ExponentialSmoothingResult>()?;
     m.add_class::<ExponentialSmoothing>()?;
+    m.add_class::<SimpleExpSmoothing>()?;
     m.add_class::<DecompositionResult>()?;
     m.add_function(wrap_pyfunction!(seasonal_decompose, m)?)?;
     m.add_class::<StlResult>()?;

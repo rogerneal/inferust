@@ -7,7 +7,7 @@ This is a growing slice of the full Rust crate: OLS, WLS, logistic, Probit,
 Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
 OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
 Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
-RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer,
+RobustLinearModel, ExponentialSmoothing, SimpleExpSmoothing, Stl, PropensityScore, MiceImputer,
 TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, Plot,
 QuantileRegression, Ridge, Lasso, ElasticNet, RollingOls, RecursiveOls,
 Gls, Fgls, and PanelOls, plus a `DataFrame` for R-style formula
@@ -29,6 +29,18 @@ imputation, power analysis, proportion inference, SVG plotting, and panel
 random effects / Hausman specification testing. Ships with type stubs
 (`.pyi`) for IDE/mypy support. More models will be added over time
 following the same pattern.
+
+## Testing and correctness
+
+The Rust crate has a mature parity harness checking its output against real
+`statsmodels`/`scipy`/`linearmodels` runs on fixed fixtures (see
+[`../docs/parity.md`](../docs/parity.md)). `tests/test_parity.py` in this
+package reuses those same fixtures to verify the *Python bindings themselves*
+reproduce the same values, at the same tolerances, as the Rust test for each
+estimator - not just that they run and return finite output.
+
+Every fixture the Rust parity suite covers, including `forecast_ci` and
+`holt_winters`, is now also parity-tested from Python.
 
 ```python
 import inferust
@@ -85,7 +97,14 @@ result = inferust.Gee(family="poisson").fit(x, y, clusters)
 # Time series
 result = inferust.Arima(p=1, d=0, q=1).fit(y)
 forecast = result.forecast(y, steps=5)
+
+# Forecasts with standard errors and confidence intervals (also on
+# SarimaResult and VarResult)
+fc = result.forecast_with_ci(y, steps=5, alpha=0.05)
+print(fc.mean, fc.lower, fc.upper)
+
 var_result = inferust.Var(lags=1).fit([y1, y2])
+var_fc = var_result.forecast_with_ci([y1, y2], steps=5, alpha=0.05)  # one ForecastResult per variable
 
 # Seasonal ARIMA, with or without exogenous regressors
 sarima_result = inferust.Sarima(p=1, d=0, q=1, ps=1, ds=0, qs=0, s=12).fit(y)
