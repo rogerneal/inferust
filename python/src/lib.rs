@@ -63,6 +63,8 @@ struct OlsResult {
     residuals: Vec<f64>,
     #[pyo3(get)]
     feature_names: Vec<String>,
+    #[pyo3(get)]
+    covariance_matrix: Vec<Vec<f64>>,
     summary_text: String,
 }
 
@@ -109,23 +111,7 @@ impl Ols {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y).map_err(to_py_err)?;
-        Ok(OlsResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            t_statistics: result.t_statistics.clone(),
-            p_values: result.p_values.clone(),
-            r_squared: result.r_squared,
-            adj_r_squared: result.adj_r_squared,
-            f_statistic: result.f_statistic,
-            f_p_value: result.f_p_value,
-            aic: result.aic,
-            bic: result.bic,
-            condition_number: result.condition_number,
-            fitted_values: result.fitted_values.clone(),
-            residuals: result.residuals.clone(),
-            feature_names: result.feature_names.clone(),
-            summary_text: result.summary(),
-        })
+        Ok(ols_result_from_rust(result))
     }
 }
 
@@ -160,23 +146,7 @@ impl Wls {
             model = model.with_feature_names(names.clone());
         }
         let result = model.fit(&x, &y, &weights).map_err(to_py_err)?;
-        Ok(OlsResult {
-            coefficients: result.coefficients.clone(),
-            std_errors: result.std_errors.clone(),
-            t_statistics: result.t_statistics.clone(),
-            p_values: result.p_values.clone(),
-            r_squared: result.r_squared,
-            adj_r_squared: result.adj_r_squared,
-            f_statistic: result.f_statistic,
-            f_p_value: result.f_p_value,
-            aic: result.aic,
-            bic: result.bic,
-            condition_number: result.condition_number,
-            fitted_values: result.fitted_values.clone(),
-            residuals: result.residuals.clone(),
-            feature_names: result.feature_names.clone(),
-            summary_text: result.summary(),
-        })
+        Ok(ols_result_from_rust(result))
     }
 }
 
@@ -1267,6 +1237,10 @@ impl Var {
 #[pyclass(module = "inferust")]
 struct PanelOls {
     feature_names: Option<Vec<String>>,
+    within_df: bool,
+    cluster_entity: bool,
+    cluster_groups: Option<Vec<usize>>,
+    robust: bool,
 }
 
 #[pymethods]
@@ -1274,7 +1248,33 @@ impl PanelOls {
     #[new]
     #[pyo3(signature = (feature_names=None))]
     fn new(feature_names: Option<Vec<String>>) -> Self {
-        PanelOls { feature_names }
+        PanelOls {
+            feature_names,
+            within_df: false,
+            cluster_entity: false,
+            cluster_groups: None,
+            robust: false,
+        }
+    }
+
+    /// Use residual degrees of freedom that account for absorbed fixed effects.
+    fn within_df(&mut self, enabled: bool) {
+        self.within_df = enabled;
+    }
+
+    /// Cluster-robust SEs by the absorbing factor ids.
+    fn cluster_entity(&mut self) {
+        self.cluster_entity = true;
+    }
+
+    /// Cluster-robust SEs with an explicit group vector (length n).
+    fn cluster(&mut self, groups: Vec<usize>) {
+        self.cluster_groups = Some(groups);
+    }
+
+    /// HC1 robust standard errors on the within regression.
+    fn robust(&mut self) {
+        self.robust = true;
     }
 
     fn fit_entity_fe(
@@ -1283,20 +1283,18 @@ impl PanelOls {
         y: Vec<f64>,
         entities: Vec<usize>,
     ) -> PyResult<OlsResult> {
-        let mut model = RsPanelOls::new();
-        if let Some(names) = &self.feature_names {
-            model = model.with_feature_names(names.clone());
-        }
-        let result = model.fit_entity_fe(&x, &y, &entities).map_err(to_py_err)?;
+        let result = self
+            .build()
+            .fit_entity_fe(&x, &y, &entities)
+            .map_err(to_py_err)?;
         Ok(ols_result_from_rust(result))
     }
 
     fn fit_time_fe(&self, x: Vec<Vec<f64>>, y: Vec<f64>, times: Vec<usize>) -> PyResult<OlsResult> {
-        let mut model = RsPanelOls::new();
-        if let Some(names) = &self.feature_names {
-            model = model.with_feature_names(names.clone());
-        }
-        let result = model.fit_time_fe(&x, &y, &times).map_err(to_py_err)?;
+        let result = self
+            .build()
+            .fit_time_fe(&x, &y, &times)
+            .map_err(to_py_err)?;
         Ok(ols_result_from_rust(result))
     }
 
@@ -1307,15 +1305,141 @@ impl PanelOls {
         entities: Vec<usize>,
         times: Vec<usize>,
     ) -> PyResult<OlsResult> {
-        let mut model = RsPanelOls::new();
-        if let Some(names) = &self.feature_names {
-            model = model.with_feature_names(names.clone());
-        }
-        let result = model
+        let result = self
+            .build()
             .fit_two_way_fe(&x, &y, &entities, &times)
             .map_err(to_py_err)?;
         Ok(ols_result_from_rust(result))
     }
+
+    fn fit_random_effects(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        entities: Vec<usize>,
+    ) -> PyResult<PanelReResult> {
+        let result = self
+            .build()
+            .fit_random_effects(&x, &y, &entities)
+            .map_err(to_py_err)?;
+        Ok(panel_re_result_from_rust(result))
+    }
+
+    /// Hausman specification test (H0: random effects is consistent),
+    /// fitting entity FE and RE internally and comparing their slopes.
+    fn hausman_test(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        entities: Vec<usize>,
+    ) -> PyResult<HausmanResult> {
+        let model = self.build();
+        let fe = model.fit_entity_fe(&x, &y, &entities).map_err(to_py_err)?;
+        let re = model
+            .fit_random_effects(&x, &y, &entities)
+            .map_err(to_py_err)?;
+        ::inferust::panel::hausman_fe_re(&fe, &re)
+            .map(|r| HausmanResult {
+                statistic: r.statistic,
+                df: r.df,
+                p_value: r.p_value,
+                diff: r.diff,
+            })
+            .map_err(to_py_err)
+    }
+}
+
+impl PanelOls {
+    fn build(&self) -> RsPanelOls {
+        let mut model = RsPanelOls::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        model = model.within_df(self.within_df);
+        if let Some(groups) = &self.cluster_groups {
+            model = model.cluster(groups.clone());
+        } else if self.cluster_entity {
+            model = model.cluster_entity();
+        } else if self.robust {
+            model = model.robust();
+        }
+        model
+    }
+}
+
+#[pyclass(module = "inferust")]
+struct PanelReResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    t_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    covariance_matrix: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    r_squared: f64,
+    #[pyo3(get)]
+    adj_r_squared: f64,
+    #[pyo3(get)]
+    ssr: f64,
+    #[pyo3(get)]
+    sigma2_e: f64,
+    #[pyo3(get)]
+    sigma2_u: f64,
+    #[pyo3(get)]
+    theta: Vec<f64>,
+    #[pyo3(get)]
+    entities: Vec<usize>,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    n_entities: usize,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+}
+
+fn panel_re_result_from_rust(r: ::inferust::panel::PanelReResult) -> PanelReResult {
+    PanelReResult {
+        coefficients: r.coefficients,
+        std_errors: r.std_errors,
+        t_statistics: r.t_statistics,
+        p_values: r.p_values,
+        covariance_matrix: r.covariance_matrix,
+        r_squared: r.r_squared,
+        adj_r_squared: r.adj_r_squared,
+        ssr: r.ssr,
+        sigma2_e: r.sigma2_e,
+        sigma2_u: r.sigma2_u,
+        theta: r.theta,
+        entities: r.entities,
+        n: r.n,
+        n_entities: r.n_entities,
+        k: r.k,
+        feature_names: r.feature_names,
+        fitted_values: r.fitted_values,
+        residuals: r.residuals,
+    }
+}
+
+#[pyclass(module = "inferust")]
+struct HausmanResult {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    df: usize,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    diff: Vec<f64>,
 }
 
 fn ols_result_from_rust(result: ::inferust::regression::OlsResult) -> OlsResult {
@@ -1334,6 +1458,7 @@ fn ols_result_from_rust(result: ::inferust::regression::OlsResult) -> OlsResult 
         fitted_values: result.fitted_values.clone(),
         residuals: result.residuals.clone(),
         feature_names: result.feature_names.clone(),
+        covariance_matrix: result.covariance_matrix.clone(),
         summary_text: result.summary(),
     }
 }
@@ -4176,6 +4301,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Var>()?;
     m.add_class::<VarResult>()?;
     m.add_class::<PanelOls>()?;
+    m.add_class::<PanelReResult>()?;
+    m.add_class::<HausmanResult>()?;
     m.add_class::<DataFrame>()?;
     m.add_class::<Sarima>()?;
     m.add_class::<SarimaResult>()?;

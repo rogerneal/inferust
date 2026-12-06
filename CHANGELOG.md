@@ -2,6 +2,26 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.8.0] - 2026-12-06
+
+### Added
+
+- **`OlsResult.covariance_matrix`** - the coefficient covariance matrix is
+  now exposed on `OlsResult` (previously only used internally by the Rust
+  crate).
+- **`PanelOls` builder options** - `.within_df(enabled)`,
+  `.cluster_entity()`, `.cluster(groups)`, and `.robust()`, matching the
+  Rust builder's covariance configuration for the fixed-effects fitters.
+- **`PanelOls.fit_random_effects`** - entity random-effects GLS via the
+  Swamy-Arora estimator, returning a new `PanelReResult`.
+- **`PanelOls.hausman_test`** - Hausman specification test comparing
+  entity fixed-effects and random-effects slopes, returning a new
+  `HausmanResult`.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.7.0] - 2026-12-06
 
 ### Added

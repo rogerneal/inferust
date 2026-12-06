@@ -17,6 +17,7 @@ class OlsResult:
     fitted_values: list[float]
     residuals: list[float]
     feature_names: list[str]
+    covariance_matrix: list[list[float]]
     def summary(self) -> str: ...
 
 class Ols:
@@ -303,6 +304,10 @@ class Var:
 
 class PanelOls:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def within_df(self, enabled: bool) -> None: ...
+    def cluster_entity(self) -> None: ...
+    def cluster(self, groups: list[int]) -> None: ...
+    def robust(self) -> None: ...
     def fit_entity_fe(
         self, x: list[list[float]], y: list[float], entities: list[int]
     ) -> OlsResult: ...
@@ -316,6 +321,38 @@ class PanelOls:
         entities: list[int],
         times: list[int],
     ) -> OlsResult: ...
+    def fit_random_effects(
+        self, x: list[list[float]], y: list[float], entities: list[int]
+    ) -> PanelReResult: ...
+    def hausman_test(
+        self, x: list[list[float]], y: list[float], entities: list[int]
+    ) -> HausmanResult: ...
+
+class PanelReResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    t_statistics: list[float]
+    p_values: list[float]
+    covariance_matrix: list[list[float]]
+    r_squared: float
+    adj_r_squared: float
+    ssr: float
+    sigma2_e: float
+    sigma2_u: float
+    theta: list[float]
+    entities: list[int]
+    n: int
+    n_entities: int
+    k: int
+    feature_names: list[str]
+    fitted_values: list[float]
+    residuals: list[float]
+
+class HausmanResult:
+    statistic: float
+    df: int
+    p_value: float
+    diff: list[float]
 
 class DataFrame:
     def __init__(self) -> None: ...

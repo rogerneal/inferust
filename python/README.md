@@ -18,8 +18,10 @@ regression diagnostics (VIF, Breusch-Pagan, White, RESET), MANOVA/PCA,
 seasonal decomposition (classical and STL), evaluation metrics
 (regression/classification, bootstrap intervals), correlation (Pearson,
 Spearman, correlation matrices), descriptive statistics, MICE-style
-imputation, power analysis, proportion inference, and SVG plotting. Ships with type stubs (`.pyi`) for IDE/mypy support. More
-models will be added over time following the same pattern.
+imputation, power analysis, proportion inference, SVG plotting, and panel
+random effects / Hausman specification testing. Ships with type stubs
+(`.pyi`) for IDE/mypy support. More models will be added over time
+following the same pattern.
 
 ```python
 import inferust
@@ -86,6 +88,10 @@ varmax_result = inferust.Varmax(lags=1).fit([y1, y2], exog)
 
 # Panel fixed effects
 result = inferust.PanelOls().fit_entity_fe(x, y, entities)
+
+# Panel random effects (Swamy-Arora) and the Hausman specification test
+re_result = inferust.PanelOls().fit_random_effects(x, y, entities)
+hausman = inferust.PanelOls().hausman_test(x, y, entities)
 
 # Gaussian additive model with spline terms
 model = inferust.Gam()

@@ -9,7 +9,7 @@ Fit statistical models in Rust and get a full summary: coefficients, standard er
 
 inferust is a statsmodels-style library. You can run OLS and other regressions, GLMs, time series, survival models, and hypothesis tests without leaving Rust.
 
-A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee, Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel, RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer, TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, and PanelOls, plus a formula-based `DataFrame`, hypothesis tests, contingency tables, regression diagnostics, MANOVA, PCA, seasonal decomposition, evaluation metrics, correlation, descriptive statistics, imputation, proportion inference, and a full-featured SVG/ASCII `Plot` builder) is also usable directly from **Python**, via `pip install inferust`; see [Installation → Python](#python) below.
+A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit, OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee, Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel, RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer, TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, and PanelOls, plus a formula-based `DataFrame`, hypothesis tests, contingency tables, regression diagnostics, MANOVA, PCA, seasonal decomposition, evaluation metrics, correlation, descriptive statistics, imputation, proportion inference, a full-featured SVG/ASCII `Plot` builder, and panel random effects / Hausman specification testing) is also usable directly from **Python**, via `pip install inferust`; see [Installation → Python](#python) below.
 
 ---
 
@@ -72,7 +72,7 @@ A growing slice of the crate (`Ols`, `Wls`, `Logistic`, `Probit`, `Poisson`,
 `NormalIndPower`, `FTestAnovaPower`, `Plot`, `PanelOls`, plus hypothesis tests,
 contingency tables, regression diagnostics, MANOVA, PCA, seasonal
 decomposition, evaluation metrics, correlation, descriptive statistics,
-imputation, proportion inference, and a full-featured SVG/ASCII `Plot` builder) is available to Python, published on PyPI as
+imputation, proportion inference, a full-featured SVG/ASCII `Plot` builder, and panel random effects / Hausman specification testing) is available to Python, published on PyPI as
 [`inferust`](https://pypi.org/project/inferust/), with type stubs for
 IDE/mypy support:
 

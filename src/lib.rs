@@ -13,7 +13,8 @@
 //! hypothesis tests, contingency tables, regression diagnostics, MANOVA,
 //! PCA, seasonal decomposition, evaluation metrics, correlation,
 //! descriptive statistics, imputation, proportion inference, and SVG
-//! plotting) is also usable directly from Python via `pip install
+//! plotting, and panel random effects / Hausman testing) is also usable
+//! directly from Python via `pip install
 //! inferust` / `uv pip install inferust`; see
 //! [`python/`](https://github.com/rogerneal/inferust/tree/master/python) for
 //! the `pyo3`/`maturin`-based bindings and build-from-source instructions.

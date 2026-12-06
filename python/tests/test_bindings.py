@@ -398,3 +398,45 @@ def test_plot_builder():
     plot.band([1.0, 2.0, 3.0], [0.5, 1.0, 1.5], [1.5, 2.0, 2.5])
     plot.hline(1.5, dashed=True)
     assert plot.to_svg().startswith("<svg")
+
+
+def test_panel_random_effects_and_hausman():
+    import random
+
+    random.seed(1)
+    n_entities, n_periods = 20, 5
+    entities = []
+    x = []
+    y = []
+    for e in range(n_entities):
+        alpha_e = random.gauss(0, 2.0)
+        for t in range(n_periods):
+            xi = random.uniform(0, 10)
+            entities.append(e)
+            x.append([xi])
+            y.append(2.0 * xi + alpha_e + random.gauss(0, 0.5))
+
+    ols_result = inferust.Ols().fit(x, y)
+    assert len(ols_result.covariance_matrix) == 2
+
+    panel = inferust.PanelOls()
+    panel.within_df(True)
+    fe_result = panel.fit_entity_fe(x, y, entities)
+    assert abs(fe_result.coefficients[0] - 2.0) < 0.5
+
+    panel2 = inferust.PanelOls()
+    panel2.cluster_entity()
+    assert len(panel2.fit_entity_fe(x, y, entities).std_errors) == 1
+
+    panel3 = inferust.PanelOls()
+    panel3.robust()
+    assert math.isfinite(panel3.fit_entity_fe(x, y, entities).std_errors[0])
+
+    re_result = inferust.PanelOls().fit_random_effects(x, y, entities)
+    assert len(re_result.coefficients) == 2
+    assert re_result.sigma2_u >= 0
+    assert re_result.n_entities == n_entities
+
+    hausman = inferust.PanelOls().hausman_test(x, y, entities)
+    assert hausman.df == 1
+    assert math.isfinite(hausman.p_value)
