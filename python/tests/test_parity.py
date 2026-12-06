@@ -14,11 +14,7 @@ back the Rust-level parity suite (`tests/parity_*.rs`, documented in
 `docs/parity.md`); here we call the *Python* binding on the same embedded
 dataset and compare against the same numbers, at the same tolerances.
 
-Deliberately NOT covered here (needs deeper state-space/exact-MLE modeling
-to compare correctly - mu/c intercept conventions, block-companion state
-forms, etc. - tracked as follow-up, not attempted blind):
-arima_ar1, arima_arma11, sarimax_exact_mle, varmax_exact_mle, varmax_small,
-vecm_small, forecast_ci, holt_winters, gam_penalized_gcv.
+Every fixture in tests/fixtures/statsmodels/ is now covered from Python.
 """
 
 import json
@@ -504,25 +500,125 @@ def test_parity_gam_penalized_gcv():
     assert_close(r.lambda_, d["lambda"], 1e-10, "lambda")
     assert_close(r.edf, d["edf"], 1e-8, "edf")
     assert_close(r.gcv, d["gcv"], 1e-8, "gcv")
-    # OlsResult has no direct `ssr` field in the Python bindings; derive it.
-    ssr = sum(v * v for v in r.ols.residuals)
-    assert_close(ssr, d["ssr"], 1e-8, "ssr")
+    assert_close(r.ols.ssr, d["ssr"], 1e-8, "ssr")
 
 
-# ── Discovered Python-binding gaps (not yet testable from Python) ────────
-#
-# forecast_ci: Rust's standalone `sarima_forecast_standard_errors` function
-# and `VarResult::forecast_with_ci` are not exposed to Python at all (only
-# the plain `.forecast()` without intervals is bound). No Python-level
-# parity test can be written for this fixture until those are bound.
-#
-# holt_winters: the Rust parity test pins fixed (not fitted) alpha/beta/
-# gamma/initial_level/initial_trend/initial_seasonal values, to isolate the
-# recursion from estimation. The Python `ExponentialSmoothing` binding has
-# no `.initial_level()` / `.initial_trend()` / `.initial_seasonal()`
-# setters, and `SimpleExpSmoothing` has no Python binding at all - so the
-# fixed-parameter comparison this fixture requires cannot be reproduced
-# through the Python API today.
+# ── Forecast standard errors / confidence intervals ──────────────────────
+
+
+def test_parity_forecast_ci_arima():
+    d = load("forecast_ci")
+    spec = d["arima"]
+    expected = spec["se_mean"]
+    se = inferust.sarima_forecast_standard_errors(
+        [spec["params"]["ar"]],
+        [spec["params"]["ma"]],
+        1,
+        [],
+        [],
+        0,
+        1,
+        spec["params"]["sigma2"],
+        len(expected),
+    )
+    assert_vec_close(se, expected, 1e-10, "se_mean")
+
+
+def test_parity_forecast_ci_sarima():
+    d = load("forecast_ci")
+    spec = d["sarima"]
+    expected = spec["se_mean"]
+    seasonal_order = spec["seasonal_order"]
+    se = inferust.sarima_forecast_standard_errors(
+        [spec["params"]["ar"]],
+        [],
+        0,
+        [],
+        [spec["params"]["seasonal_ma"]],
+        int(seasonal_order[2]),
+        int(seasonal_order[3]),
+        spec["params"]["sigma2"],
+        len(expected),
+    )
+    assert_vec_close(se, expected, 1e-9, "se_mean")
+
+
+def test_parity_forecast_ci_var():
+    d = load("forecast_ci")
+    ds = d["dataset"]
+    y1, y2 = ds["y1"], ds["y2"]
+    spec = d["var"]
+    lags = spec["lags"]
+
+    series = [y1, y2]
+    fit = inferust.Var(lags).fit(series)
+    history = [s[len(s) - lags :] for s in series]
+    point = spec["point"]
+    lower = spec["lower"]
+    upper = spec["upper"]
+    steps = len(point)
+    forecasts = fit.forecast_with_ci(history, steps, 0.05)
+
+    for var, fc in enumerate(forecasts):
+        want_mean = [row[var] for row in point]
+        want_lower = [row[var] for row in lower]
+        want_upper = [row[var] for row in upper]
+        assert_vec_close(fc.mean, want_mean, 1e-9, f"mean[{var}]")
+        assert_vec_close(fc.lower, want_lower, 1e-9, f"lower[{var}]")
+        assert_vec_close(fc.upper, want_upper, 1e-9, f"upper[{var}]")
+
+
+# ── Exponential smoothing (Holt-Winters) ──────────────────────────────────
+
+
+def test_parity_simple_exp_smoothing():
+    d = load("holt_winters")
+    y = d["dataset"]["y"]
+    spec = d["ses_fixed"]
+
+    model = inferust.SimpleExpSmoothing()
+    model.smoothing_level(spec["alpha"])
+    model.initial_level(spec["initial_level"])
+    r = model.fit(y)
+    forecast = r.forecast(8)
+
+    assert_vec_close(r.fitted_values, spec["fitted"], 1e-10, "fitted")
+    assert_close(r.sse, spec["sse"], 1e-10, "sse")
+    assert_vec_close(forecast, spec["forecast"], 1e-10, "forecast")
+
+
+def test_parity_holt_winters_additive():
+    d = load("holt_winters")
+    y = d["dataset"]["y"]
+    period = d["period"]
+    spec = d["hw_fixed"]
+
+    model = inferust.ExponentialSmoothing()
+    model.with_trend()
+    model.with_seasonal("additive", period)
+    model.smoothing_level(spec["alpha"])
+    model.smoothing_trend(spec["beta"])
+    model.smoothing_seasonal(spec["gamma"])
+    model.initial_level(spec["initial_level"])
+    model.initial_trend(spec["initial_trend"])
+    model.initial_seasonal(spec["initial_seasonal"])
+    r = model.fit(y)
+
+    assert_vec_close(r.fitted_values, spec["fitted"], 1e-10, "fitted")
+    assert_close(r.sse, spec["sse"], 1e-10, "sse")
+
+    # statsmodels reads its seasonal state window one step early, so at
+    # horizon % period == 0 it reuses the previous cycle's state instead of
+    # the one updated by the final observation; inferust continues the
+    # standard recursion. Those horizons differ by design - see
+    # docs/parity.md and tests/parity_smoothing.rs on the Rust side.
+    forecast = r.forecast(2 * period)
+    expected = spec["forecast"]
+    for i, (got, want) in enumerate(zip(forecast, expected)):
+        horizon = i + 1
+        if horizon % period == 0:
+            continue
+        assert_close(got, want, 1e-10, f"forecast[h={horizon}]")
 
 
 # ── Hypothesis tests ─────────────────────────────────────────────────────

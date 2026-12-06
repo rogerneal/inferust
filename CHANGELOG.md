@@ -2,6 +2,33 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.17.0] - 2026-12-06
+
+### Added
+
+Closes the three Python-binding gaps surfaced by writing
+`python/tests/test_parity.py` in 0.16.1, so every one of the Rust crate's
+`tests/fixtures/statsmodels/*.json` fixtures is now parity-tested from
+Python too (`forecast_ci` and `holt_winters` are no longer excluded).
+
+- **`OlsResult.ssr`** - the residual sum of squares, previously computed
+  Rust-side but not exposed to Python.
+- **`sarima_forecast_standard_errors(ar, ma, d, seasonal_ar, seasonal_ma, ds, s, sigma2, steps)`**,
+  a standalone function newly bound from `inferust::time_series`, plus
+  **`ArimaResult.forecast_with_ci()`**, **`SarimaResult.forecast_with_ci()`**,
+  and **`VarResult.forecast_with_ci()`**, all returning a new
+  **`ForecastResult`** class (`mean`, `se`, `lower`, `upper`, `alpha`).
+  Previously only point forecasts without standard errors or confidence
+  intervals were reachable from Python.
+- **`ExponentialSmoothing.initial_level()` / `.initial_trend()` /
+  `.initial_seasonal()`** setters, for fitting with known (rather than
+  estimated) initial states, and a new **`SimpleExpSmoothing`** class
+  (level-only exponential smoothing), both newly bound from
+  `inferust::smoothing`.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
 ## Python package [0.16.1] - 2026-12-06
 
 ### Added
