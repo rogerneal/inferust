@@ -2,6 +2,26 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.9.0] - 2026-12-06
+
+### Added
+
+- **`QuantileRegressionResult` / `QuantileRegression`** - linear quantile
+  regression via IRLS, newly bound from `inferust::regression::quantile`
+  (`quantile=0.5` gives median regression).
+- **`DataFrame` formula API greatly expanded** - the Python `DataFrame`
+  previously only exposed `.ols()` and `.glm()`; it now also has `.wls()`,
+  `.quantile()`, `.logistic()`, `.poisson()`, `.probit()`,
+  `.negative_binomial()`, `.multinomial()`, `.ordered_logit()`, `.zip()`,
+  `.gamma()`, `.inverse_gaussian()`, `.robust()`, `.panel_fe()`,
+  `.panel_time_fe()`, `.panel_re()`, and `.mixed()`, matching the full
+  formula-fitting surface already present in the Rust `DataFrame`.
+- **`DataFrame` data-manipulation helpers** - `.nrows()`, `.column(name)`,
+  `.categorical_column(name)`, and `.drop_missing()`.
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.8.0] - 2026-12-06
 
 ### Added

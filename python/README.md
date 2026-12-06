@@ -8,8 +8,14 @@ Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
 OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
 Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer,
-TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, Plot, and PanelOls, plus a `DataFrame` for R-style formula fitting
-(`"y ~ x1 + C(group)"`). Also includes the hypothesis-testing module
+TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, Plot,
+QuantileRegression, and PanelOls, plus a `DataFrame` for R-style formula
+fitting (`"y ~ x1 + C(group)"`) that now covers the full model surface
+(OLS, WLS, quantile, logistic, Poisson, Probit, negative binomial,
+multinomial/ordered logit, zero-inflated Poisson, Gamma,
+inverse-Gaussian, Huber robust, panel fixed/random effects, and mixed
+models) plus data-manipulation helpers (`nrows`, `column`,
+`categorical_column`, `drop_missing`). Also includes the hypothesis-testing module
 (t-tests, chi-squared, ANOVA, Tukey HSD, multiple-testing corrections,
 Mann-Whitney, Kruskal-Wallis, Wilcoxon signed-rank, sign test, KS tests,
 Shapiro-Wilk, Anderson-Darling, Lilliefors, Wald linear-restriction tests),
@@ -116,6 +122,19 @@ df.add_column("y", y)
 df.add_column("x1", x1)
 result = df.ols("y ~ x1")
 result = df.glm("y ~ x1", family="poisson")
+
+# The DataFrame formula API also covers the rest of the model surface
+wls_result = df.wls("y ~ x1", "weight_col")
+quantile_result = df.quantile("y ~ x1", 0.5)
+logistic_result = df.logistic("bin_y ~ x1")
+poisson_result = df.poisson("count_y ~ x1")
+robust_result = df.robust("y ~ x1")
+fe_result = df.panel_fe("y ~ x1", "entity_col")
+re_result = df.panel_re("y ~ x1", "entity_col")
+mixed_result = df.mixed("y ~ x1", "group_col")
+
+# Quantile regression (median regression with quantile=0.5)
+qr_result = inferust.QuantileRegression(0.5).fit(x, y)
 ```
 
 ```python

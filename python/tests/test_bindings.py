@@ -440,3 +440,62 @@ def test_panel_random_effects_and_hausman():
     hausman = inferust.PanelOls().hausman_test(x, y, entities)
     assert hausman.df == 1
     assert math.isfinite(hausman.p_value)
+
+
+def test_dataframe_formula_expanded():
+    import random
+
+    random.seed(2)
+    n = 50
+    x1 = [random.gauss(0, 1) for _ in range(n)]
+    y = [1.5 + 2.0 * xi + random.gauss(0, 0.3) for xi in x1]
+    w = [random.uniform(0.5, 1.5) for _ in range(n)]
+    bin_y = [1.0 if v > 1.5 else 0.0 for v in y]
+    count_y = [float(int(abs(v) * 3)) for v in y]
+    labels = [float(int(v) % 3) for v in count_y]
+    pos_y = [abs(v) + 0.1 for v in y]
+    entities = [float(i % 5) for i in range(n)]
+
+    df = inferust.DataFrame()
+    df.add_column("y", y)
+    df.add_column("x1", x1)
+    df.add_column("w", w)
+    df.add_column("bin_y", bin_y)
+    df.add_column("count_y", count_y)
+    df.add_column("labels", labels)
+    df.add_column("pos_y", pos_y)
+    df.add_column("entity", entities)
+
+    assert df.nrows() == n
+    assert len(df.column("x1")) == n
+
+    assert _all_finite(df.wls("y ~ x1", "w").coefficients)
+    assert _all_finite(df.quantile("y ~ x1", 0.5).coefficients)
+    assert _all_finite(df.logistic("bin_y ~ x1").coefficients)
+    assert _all_finite(df.poisson("count_y ~ x1").coefficients)
+    assert _all_finite(df.probit("bin_y ~ x1").coefficients)
+    assert _all_finite(df.negative_binomial("count_y ~ x1").coefficients)
+    assert len(df.multinomial("labels ~ x1").coefficients) == 2
+    assert _all_finite(df.ordered_logit("labels ~ x1").cutpoints)
+    assert _all_finite(df.zip("count_y ~ x1").count_coefficients)
+    assert _all_finite(df.gamma("pos_y ~ x1").coefficients)
+    assert _all_finite(df.robust("y ~ x1").fit.coefficients)
+    assert _all_finite(df.panel_fe("y ~ x1", "entity").coefficients)
+    assert _all_finite(df.panel_time_fe("y ~ x1", "entity").coefficients)
+    assert df.panel_re("y ~ x1", "entity").n_entities == 5
+    assert math.isfinite(df.mixed("y ~ x1", "entity").icc)
+    assert df.drop_missing().nrows() == n
+
+    cat = inferust.DataFrame()
+    cat.add_column("y", y)
+    cat.add_categorical_column("grp", ["a" if i % 2 == 0 else "b" for i in range(n)])
+    assert cat.categorical_column("grp")[:2] == ["a", "b"]
+
+
+def test_quantile_regression_standalone():
+    x = [[float(i)] for i in range(20)]
+    y = [float(i) * 2 + (i % 4) for i in range(20)]
+    result = inferust.QuantileRegression(0.5).fit(x, y)
+    assert _all_finite(result.coefficients)
+    assert result.quantile == 0.5
+    assert result.converged

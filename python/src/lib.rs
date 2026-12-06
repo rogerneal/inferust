@@ -1463,6 +1463,262 @@ fn ols_result_from_rust(result: ::inferust::regression::OlsResult) -> OlsResult 
     }
 }
 
+fn poisson_result_from_rust(result: ::inferust::glm::PoissonResult) -> PoissonResult {
+    PoissonResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_values: result.fitted_values.clone(),
+        log_likelihood: result.log_likelihood,
+        pseudo_r_squared: result.pseudo_r_squared,
+        deviance: result.deviance,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn gamma_result_from_rust(result: ::inferust::glm::GammaResult) -> GammaResult {
+    GammaResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_values: result.fitted_values.clone(),
+        log_likelihood: result.log_likelihood,
+        pseudo_r_squared: result.pseudo_r_squared,
+        deviance: result.deviance,
+        dispersion: result.dispersion,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn inverse_gaussian_result_from_rust(
+    result: ::inferust::glm::InverseGaussianResult,
+) -> InverseGaussianResult {
+    InverseGaussianResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_values: result.fitted_values.clone(),
+        log_likelihood: result.log_likelihood,
+        pseudo_r_squared: result.pseudo_r_squared,
+        deviance: result.deviance,
+        dispersion: result.dispersion,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn probit_result_from_rust(result: ::inferust::discrete::ProbitResult) -> ProbitResult {
+    ProbitResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_probabilities: result.fitted_probabilities.clone(),
+        log_likelihood: result.log_likelihood,
+        pseudo_r_squared: result.pseudo_r_squared,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn negative_binomial_result_from_rust(
+    result: ::inferust::discrete::NegativeBinomialResult,
+) -> NegativeBinomialResult {
+    NegativeBinomialResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_values: result.fitted_values.clone(),
+        alpha: result.alpha,
+        log_likelihood: result.log_likelihood,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn multinomial_result_from_rust(
+    result: ::inferust::discrete::MultinomialLogitResult,
+) -> MultinomialLogitResult {
+    MultinomialLogitResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        log_likelihood: result.log_likelihood,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn ordered_logit_result_from_rust(
+    result: ::inferust::discrete::OrderedLogitResult,
+) -> OrderedLogitResult {
+    OrderedLogitResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        cutpoints: result.cutpoints.clone(),
+        cutpoint_std_errors: result.cutpoint_std_errors.clone(),
+        log_likelihood: result.log_likelihood,
+        aic: result.aic,
+        bic: result.bic,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+fn zip_result_from_rust(
+    result: ::inferust::discrete::ZeroInflatedPoissonResult,
+) -> ZeroInflatedPoissonResult {
+    ZeroInflatedPoissonResult {
+        count_coefficients: result.count_coefficients.clone(),
+        count_std_errors: result.count_std_errors.clone(),
+        inflation_coefficients: result.inflation_coefficients.clone(),
+        inflation_std_errors: result.inflation_std_errors.clone(),
+        fitted_means: result.fitted_means.clone(),
+        zero_probabilities: result.zero_probabilities.clone(),
+        log_likelihood: result.log_likelihood,
+        aic: result.aic,
+        bic: result.bic,
+    }
+}
+
+fn mixed_linear_result_from_rust(
+    result: ::inferust::mixed::MixedLinearResult,
+) -> MixedLinearResult {
+    MixedLinearResult {
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        t_statistics: result.t_statistics.clone(),
+        p_values: result.p_values.clone(),
+        feature_names: result.feature_names.clone(),
+        random_intercepts: result.random_intercepts.clone(),
+        fitted_values: result.fitted_values.clone(),
+        residuals: result.residuals.clone(),
+        var_random: result.variance_components.var_random,
+        var_residual: result.variance_components.var_residual,
+        icc: result.variance_components.icc,
+        group_count: result.group_count,
+        reml_loglik: result.reml_loglik,
+    }
+}
+
+fn robust_linear_result_from_rust(
+    py: Python<'_>,
+    result: ::inferust::robust::RobustLinearResult,
+) -> PyResult<RobustLinearResult> {
+    Ok(RobustLinearResult {
+        fit: Py::new(py, ols_result_from_rust(result.fit))?,
+        weights: result.weights,
+        iterations: result.iterations,
+        robust_std_errors: result.robust_std_errors,
+        robust_t_statistics: result.robust_t_statistics,
+        robust_p_values: result.robust_p_values,
+    })
+}
+
+fn quantile_result_from_rust(
+    result: ::inferust::regression::quantile::QuantileRegressionResult,
+) -> QuantileRegressionResult {
+    QuantileRegressionResult {
+        quantile: result.quantile,
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        z_statistics: result.z_statistics.clone(),
+        p_values: result.p_values.clone(),
+        fitted_values: result.fitted_values.clone(),
+        residuals: result.residuals.clone(),
+        objective: result.objective,
+        pseudo_r1: result.pseudo_r1,
+        sparsity: result.sparsity,
+        n: result.n,
+        df_resid: result.df_resid,
+        iterations: result.iterations,
+        converged: result.converged,
+        feature_names: result.feature_names.clone(),
+    }
+}
+
+/// Result of fitting a [`QuantileRegression`] model.
+#[pyclass(module = "inferust")]
+struct QuantileRegressionResult {
+    #[pyo3(get)]
+    quantile: f64,
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    z_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    objective: f64,
+    #[pyo3(get)]
+    pseudo_r1: f64,
+    #[pyo3(get)]
+    sparsity: f64,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    df_resid: usize,
+    #[pyo3(get)]
+    iterations: usize,
+    #[pyo3(get)]
+    converged: bool,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+}
+
+/// Linear quantile regression (IRLS). `quantile=0.5` gives median regression,
+/// comparable to `statsmodels.formula.api.quantreg(...).fit(q=0.5)`.
+///
+/// >>> import inferust
+/// >>> model = inferust.QuantileRegression(0.5)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct QuantileRegression {
+    quantile: f64,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl QuantileRegression {
+    #[new]
+    #[pyo3(signature = (quantile=0.5, feature_names=None))]
+    fn new(quantile: f64, feature_names: Option<Vec<String>>) -> Self {
+        QuantileRegression {
+            quantile,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<QuantileRegressionResult> {
+        let mut model = ::inferust::regression::quantile::QuantileRegression::new(self.quantile);
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(quantile_result_from_rust(result))
+    }
+}
+
 fn glm_result_to_py(py: Python<'_>, result: RsGlmResult) -> PyResult<PyObject> {
     match result {
         RsGlmResult::Gaussian(r) => Ok(Py::new(py, ols_result_from_rust(r))?.into_any()),
@@ -1601,6 +1857,134 @@ impl DataFrame {
         };
         let result = self.inner.glm(formula, family).map_err(to_py_err)?;
         glm_result_to_py(py, result)
+    }
+
+    /// Row count.
+    fn nrows(&self) -> usize {
+        self.inner.nrows()
+    }
+
+    /// Read back a numeric column.
+    fn column(&self, name: &str) -> PyResult<Vec<f64>> {
+        self.inner
+            .column(name)
+            .map(|c| c.to_vec())
+            .map_err(to_py_err)
+    }
+
+    /// Read back a categorical column.
+    fn categorical_column(&self, name: &str) -> PyResult<Vec<String>> {
+        self.inner
+            .categorical_column(name)
+            .map(|c| c.to_vec())
+            .map_err(to_py_err)
+    }
+
+    /// Return a copy of this DataFrame with rows containing any NaN dropped.
+    fn drop_missing(&self) -> PyResult<DataFrame> {
+        self.inner
+            .drop_missing()
+            .map(|inner| DataFrame { inner })
+            .map_err(to_py_err)
+    }
+
+    /// Fit WLS from a formula and a named weight column.
+    fn wls(&self, formula: &str, weights: &str) -> PyResult<OlsResult> {
+        let result = self.inner.wls(formula, weights).map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+
+    /// Fit quantile regression from a formula. `quantile=0.5` gives median regression.
+    fn quantile(&self, formula: &str, quantile: f64) -> PyResult<QuantileRegressionResult> {
+        let result = self.inner.quantile(formula, quantile).map_err(to_py_err)?;
+        Ok(quantile_result_from_rust(result))
+    }
+
+    /// Fit binary logistic regression from a formula.
+    fn logistic(&self, formula: &str) -> PyResult<LogisticResult> {
+        let result = self.inner.logistic(formula).map_err(to_py_err)?;
+        Ok(logistic_result_from_rust(result))
+    }
+
+    /// Fit Poisson regression from a formula. An `offset(col)` term in the
+    /// formula is applied as a fixed offset (equivalent to `exposure`).
+    fn poisson(&self, formula: &str) -> PyResult<PoissonResult> {
+        let result = self.inner.poisson(formula).map_err(to_py_err)?;
+        Ok(poisson_result_from_rust(result))
+    }
+
+    /// Fit binary probit regression from a formula.
+    fn probit(&self, formula: &str) -> PyResult<ProbitResult> {
+        let result = self.inner.probit(formula).map_err(to_py_err)?;
+        Ok(probit_result_from_rust(result))
+    }
+
+    /// Fit NB2 negative binomial regression from a formula.
+    fn negative_binomial(&self, formula: &str) -> PyResult<NegativeBinomialResult> {
+        let result = self.inner.negative_binomial(formula).map_err(to_py_err)?;
+        Ok(negative_binomial_result_from_rust(result))
+    }
+
+    /// Fit multinomial logit regression from a formula. The response column
+    /// must contain integer class labels (0, 1, 2, ...).
+    fn multinomial(&self, formula: &str) -> PyResult<MultinomialLogitResult> {
+        let result = self.inner.multinomial(formula).map_err(to_py_err)?;
+        Ok(multinomial_result_from_rust(result))
+    }
+
+    /// Fit proportional-odds ordered logit regression from a formula.
+    fn ordered_logit(&self, formula: &str) -> PyResult<OrderedLogitResult> {
+        let result = self.inner.ordered_logit(formula).map_err(to_py_err)?;
+        Ok(ordered_logit_result_from_rust(result))
+    }
+
+    /// Fit a zero-inflated Poisson model from a formula (same predictors for
+    /// the count and inflation components).
+    fn zip(&self, formula: &str) -> PyResult<ZeroInflatedPoissonResult> {
+        let result = self.inner.zip(formula).map_err(to_py_err)?;
+        Ok(zip_result_from_rust(result))
+    }
+
+    /// Fit Gamma regression from a formula.
+    fn gamma(&self, formula: &str) -> PyResult<GammaResult> {
+        let result = self.inner.gamma(formula).map_err(to_py_err)?;
+        Ok(gamma_result_from_rust(result))
+    }
+
+    /// Fit inverse-Gaussian regression from a formula.
+    fn inverse_gaussian(&self, formula: &str) -> PyResult<InverseGaussianResult> {
+        let result = self.inner.inverse_gaussian(formula).map_err(to_py_err)?;
+        Ok(inverse_gaussian_result_from_rust(result))
+    }
+
+    /// Fit Huber robust linear regression from a formula.
+    fn robust(&self, py: Python<'_>, formula: &str) -> PyResult<RobustLinearResult> {
+        let result = self.inner.robust(formula).map_err(to_py_err)?;
+        robust_linear_result_from_rust(py, result)
+    }
+
+    /// Fit entity fixed-effects panel OLS from a formula and an entity column.
+    fn panel_fe(&self, formula: &str, entity: &str) -> PyResult<OlsResult> {
+        let result = self.inner.panel_fe(formula, entity).map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+
+    /// Fit time fixed-effects panel OLS from a formula and a time column.
+    fn panel_time_fe(&self, formula: &str, time: &str) -> PyResult<OlsResult> {
+        let result = self.inner.panel_time_fe(formula, time).map_err(to_py_err)?;
+        Ok(ols_result_from_rust(result))
+    }
+
+    /// Fit random-effects (Swamy-Arora) panel GLS from a formula and an entity column.
+    fn panel_re(&self, formula: &str, entity: &str) -> PyResult<PanelReResult> {
+        let result = self.inner.panel_re(formula, entity).map_err(to_py_err)?;
+        Ok(panel_re_result_from_rust(result))
+    }
+
+    /// Fit a random-intercept mixed model from a formula and a group column.
+    fn mixed(&self, formula: &str, group: &str) -> PyResult<MixedLinearResult> {
+        let result = self.inner.mixed(formula, group).map_err(to_py_err)?;
+        Ok(mixed_linear_result_from_rust(result))
     }
 }
 
@@ -4269,6 +4653,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
     m.add_class::<OlsResult>()?;
     m.add_class::<Wls>()?;
+    m.add_class::<QuantileRegressionResult>()?;
+    m.add_class::<QuantileRegression>()?;
     m.add_class::<Logistic>()?;
     m.add_class::<LogisticResult>()?;
     m.add_class::<Poisson>()?;

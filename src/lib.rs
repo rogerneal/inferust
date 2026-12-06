@@ -9,8 +9,12 @@
 //! Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 //! RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore,
 //! MiceImputer, TTestPower, TTestIndPower, NormalIndPower,
-//! FTestAnovaPower, Plot, and PanelOls, plus a formula-based `DataFrame`,
-//! hypothesis tests, contingency tables, regression diagnostics, MANOVA,
+//! FTestAnovaPower, Plot, QuantileRegression, and PanelOls, plus a
+//! formula-based `DataFrame` whose formula methods now cover the full
+//! model surface (OLS, WLS, quantile, logistic, Poisson, Probit, negative
+//! binomial, multinomial/ordered logit, zero-inflated Poisson, Gamma,
+//! inverse-Gaussian, Huber robust, panel fixed/random effects, and mixed
+//! models), hypothesis tests, contingency tables, regression diagnostics, MANOVA,
 //! PCA, seasonal decomposition, evaluation metrics, correlation,
 //! descriptive statistics, imputation, proportion inference, and SVG
 //! plotting, and panel random effects / Hausman testing) is also usable
