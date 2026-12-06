@@ -2,6 +2,41 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.16.1] - 2026-12-06
+
+### Added
+
+- **Python-level parity test suite** (`python/tests/test_parity.py`),
+  closing the one real correctness gap in the binding layer: the
+  Rust crate's own statsmodels-fixture parity harness
+  (`tests/parity_*.rs`, documented in `docs/parity.md`) was exhaustively
+  tested, but nothing verified that the *Python bindings* reproduced the
+  same results, only that they returned finite, correctly-shaped output.
+  This suite reuses the crate's existing 82 `tests/fixtures/statsmodels/*.json`
+  fixtures directly, calling the equivalent Python binding on each
+  fixture's embedded dataset and asserting against the same expected
+  values and tolerances as the corresponding Rust test - covering
+  regression (OLS/WLS/GLS/FGLS/ridge/lasso/elastic net/rolling/recursive/
+  quantile/robust/IV2SLS), GLM/discrete models, survival analysis, time
+  series (ACF/PACF/Ljung-Box/ADF/Granger/Engle-Granger/ARIMA/SARIMAX/VECM/
+  VARMAX, including exact-MLE variants), hypothesis tests, contingency
+  tables, regression diagnostics, PCA/MANOVA, panel data, GAM, MICE
+  imputation, propensity-score weighting, and mixed/GEE models - 78 tests
+  in total.
+- Surfaced three real Python-binding gaps found while writing this suite
+  (none of which block the suite itself, since each is worked around or
+  noted, but they're worth closing in a future binding round): no Python
+  binding for `sarima_forecast_standard_errors` / `VarResult::forecast_with_ci`
+  (blocking a Python-level `forecast_ci` parity test entirely); no
+  `ExponentialSmoothing.initial_level()/initial_trend()/initial_seasonal()`
+  setters and no `SimpleExpSmoothing` class at all (blocking a Python-level
+  `holt_winters` fixed-parameter parity test entirely); and `OlsResult` has
+  no direct `ssr` getter (worked around in the one test that needed it by
+  summing squared residuals in Python instead).
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
 ## Python package [0.16.0] - 2026-12-06
 
 ### Added
