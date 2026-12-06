@@ -719,31 +719,34 @@ fn fit_linear_model(spec: FitSpec<'_>) -> Result<OlsResult> {
 
     let xtx = x_fit.transpose() * x_fit;
     let xty = x_fit.transpose() * y_fit;
-    let (beta, xtx_inv, condition_number) = match solver {
+    // Matches statsmodels' `OLSResults.condition_number`: eigenvalues of
+    // X'X via symmetric eigendecomposition, then sqrt(max/min). This is
+    // mathematically equal to the singular-value ratio of X, but computed
+    // the same (numerically less stable, on near-singular designs) way
+    // statsmodels computes it, rather than via a more accurate direct SVD
+    // of X or of a Cholesky/QR factor - so the two agree even when the
+    // design is close to singular, not only when it is well-conditioned.
+    let condition_number = condition_number_from_xtx(&xtx);
+    let (beta, xtx_inv) = match solver {
         OlsSolver::Cholesky => {
             let cholesky = xtx
                 .clone()
                 .cholesky()
                 .ok_or(InferustError::SingularMatrix)?;
-            // cond(X) == cond(L) where X'X = L L^T, so compute it from the
-            // already-factored ncols x ncols Cholesky triangle instead of a
-            // fresh O(n * ncols^2) SVD of the full n-row design matrix.
-            let condition_number = condition_number_from_matrix(&cholesky.l());
-            (cholesky.solve(&xty), cholesky.inverse(), condition_number)
+            (cholesky.solve(&xty), cholesky.inverse())
         }
         OlsSolver::Svd => {
-            // Do not form normal equations on the stable path: doing so squares
-            // the condition number and can make a full-rank design look singular.
+            // Do not form normal equations for the beta/covariance solve on
+            // the stable path: squaring there can make a full-rank design
+            // look singular. The condition number above is still taken from
+            // X'X deliberately, to match statsmodels.
             let svd = x_fit.clone().svd(true, true);
-            let condition_number = condition_number_from_singular_values(
-                svd.singular_values.iter().cloned().collect(),
-            );
             let pseudo_inverse = svd
                 .pseudo_inverse(1e-12)
                 .map_err(|_| InferustError::SingularMatrix)?;
             let beta = &pseudo_inverse * y_fit;
             let xtx_inv = &pseudo_inverse * pseudo_inverse.transpose();
-            (beta, xtx_inv, condition_number)
+            (beta, xtx_inv)
         }
     };
 
@@ -941,20 +944,16 @@ fn robust_f_statistic(
     Some((beta.transpose() * inv * beta)[(0, 0)] / q as f64)
 }
 
-/// Condition number of a small (ncols x ncols) matrix, via its own SVD.
-/// Used on the Cholesky factor `L` (where `X'X = L L^T`), whose condition
-/// number equals `cond(X)` but costs O(ncols^3) instead of a full O(n *
-/// ncols^2) SVD of the n-row design matrix.
-fn condition_number_from_matrix(small_mat: &DMatrix<f64>) -> f64 {
-    let svd = small_mat.clone().svd(false, false);
-    condition_number_from_singular_values(svd.singular_values.iter().cloned().collect())
-}
-
-fn condition_number_from_singular_values(mut singular_values: Vec<f64>) -> f64 {
-    singular_values.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let smallest = singular_values[0];
-    let largest = singular_values[singular_values.len() - 1];
-    largest / smallest
+/// Condition number via eigenvalues of `X'X` (an `ncols x ncols` symmetric
+/// eigendecomposition), matching `statsmodels.OLSResults.condition_number`:
+/// `sqrt(max(eigenvalues) / min(eigenvalues))`.
+fn condition_number_from_xtx(xtx: &DMatrix<f64>) -> f64 {
+    let eigen = nalgebra::linalg::SymmetricEigen::new(xtx.clone());
+    let mut eigenvalues: Vec<f64> = eigen.eigenvalues.iter().cloned().collect();
+    eigenvalues.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let smallest = eigenvalues[0].max(0.0);
+    let largest = eigenvalues[eigenvalues.len() - 1].max(0.0);
+    (largest / smallest).sqrt()
 }
 
 fn durbin_watson(residuals: &[f64], ssr: f64) -> f64 {
