@@ -2,6 +2,27 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.14.0] - 2026-12-06
+
+### Added
+
+- **`Ols` covariance options**, newly bound from `inferust::regression::Ols`
+  and `inferust::covariance::CovType`: `.robust()` (HC1), `.with_covariance(method)`
+  (`"nonrobust"`, `"hc0"`, `"hc1"`, `"hc2"`, `"hc3"`), `.hac(lags)` (Newey-West),
+  `.cluster_robust(groups)`, and `.stable()` (SVD solver). `Ols` is now a
+  Python-side builder: construct it, call zero or more of these setters, then
+  `.fit(x, y)` builds the underlying Rust `Ols` fresh from the accumulated
+  options.
+- **`OlsResult.diagnostics()`** returning a new `OlsDiagnostics` class
+  (`durbin_watson`, `jarque_bera`, `jarque_bera_p_value`, `skewness`,
+  `kurtosis`, `condition_number`), and **`OlsResult.influence()`** returning
+  a new `OlsInfluence` class (`leverage`, `studentized_residuals`,
+  `cooks_distance`, `dffits_internal`) — both previously unbound despite
+  being documented, implemented Rust-side methods on `OlsResult`.
+
+This is a version bump of the separately-versioned `inferust` PyPI package only;
+the Rust crate's public API is unchanged.
+
 ## Python package [0.13.0] - 2026-12-06
 
 ### Added

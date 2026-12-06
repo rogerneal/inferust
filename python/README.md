@@ -169,6 +169,26 @@ fgls_result = inferust.Fgls().fit(x, y)
 new_preds = ols_result.predict(new_x)
 new_probs = logistic_result.predict_proba(new_x)
 ci = ols_result.confidence_intervals(alpha=0.05)
+
+# OLS covariance options and diagnostics
+robust_model = inferust.Ols()
+robust_model.robust()  # HC1
+robust_result = robust_model.fit(x, y)
+
+hac_model = inferust.Ols()
+hac_model.hac(lags=2)  # Newey-West
+hac_result = hac_model.fit(x, y)
+
+cluster_model = inferust.Ols()
+cluster_model.cluster_robust(groups)
+cluster_result = cluster_model.fit(x, y)
+
+other_model = inferust.Ols()
+other_model.with_covariance("hc3")  # "nonrobust", "hc0", "hc1", "hc2", "hc3"
+other_model.stable()  # SVD solver instead of Cholesky
+
+diagnostics = ols_result.diagnostics()  # Durbin-Watson, Jarque-Bera, skew/kurtosis, condition number
+influence = ols_result.influence()  # leverage, studentized residuals, Cook's distance, DFFITS
 ```
 
 ```python

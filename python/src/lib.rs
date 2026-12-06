@@ -69,6 +69,36 @@ struct OlsResult {
     inner: ::inferust::regression::OlsResult,
 }
 
+/// Summary-level diagnostic statistics for an [`OlsResult`].
+#[pyclass(module = "inferust")]
+struct OlsDiagnostics {
+    #[pyo3(get)]
+    durbin_watson: f64,
+    #[pyo3(get)]
+    jarque_bera: f64,
+    #[pyo3(get)]
+    jarque_bera_p_value: f64,
+    #[pyo3(get)]
+    skewness: f64,
+    #[pyo3(get)]
+    kurtosis: f64,
+    #[pyo3(get)]
+    condition_number: f64,
+}
+
+/// Observation-level influence diagnostics for an [`OlsResult`].
+#[pyclass(module = "inferust")]
+struct OlsInfluence {
+    #[pyo3(get)]
+    leverage: Vec<f64>,
+    #[pyo3(get)]
+    studentized_residuals: Vec<f64>,
+    #[pyo3(get)]
+    cooks_distance: Vec<f64>,
+    #[pyo3(get)]
+    dffits_internal: Vec<f64>,
+}
+
 #[pymethods]
 impl OlsResult {
     fn summary(&self) -> String {
@@ -85,6 +115,34 @@ impl OlsResult {
         self.inner.confidence_intervals(alpha).map_err(to_py_err)
     }
 
+    /// Observation-level influence diagnostics (leverage, studentized
+    /// residuals, Cook's distance, DFFITS).
+    fn influence(&self) -> OlsInfluence {
+        let r = self.inner.influence();
+        OlsInfluence {
+            leverage: r.leverage,
+            studentized_residuals: r.studentized_residuals,
+            cooks_distance: r.cooks_distance,
+            dffits_internal: r.dffits_internal,
+        }
+    }
+
+    /// Summary-level diagnostic statistics (Durbin-Watson, Jarque-Bera,
+    /// skewness, kurtosis, condition number).
+    fn diagnostics(&self) -> PyResult<OlsDiagnostics> {
+        self.inner
+            .diagnostics()
+            .map(|d| OlsDiagnostics {
+                durbin_watson: d.durbin_watson,
+                jarque_bera: d.jarque_bera,
+                jarque_bera_p_value: d.jarque_bera_p_value,
+                skewness: d.skewness,
+                kurtosis: d.kurtosis,
+                condition_number: d.condition_number,
+            })
+            .map_err(to_py_err)
+    }
+
     fn __repr__(&self) -> String {
         self.summary_text.clone()
     }
@@ -96,10 +154,23 @@ impl OlsResult {
 /// >>> model = inferust.Ols()
 /// >>> result = model.fit([[1.0], [2.0], [3.0], [4.0], [5.0]], [2.1, 3.9, 6.2, 7.8, 10.1])
 /// >>> result.coefficients
+#[derive(Clone)]
+enum OlsCovKind {
+    Nonrobust,
+    Hc0,
+    Hc1,
+    Hc2,
+    Hc3,
+    Hac(usize),
+    Cluster(Vec<usize>),
+}
+
 #[pyclass(module = "inferust")]
 struct Ols {
     add_intercept: bool,
     feature_names: Option<Vec<String>>,
+    stable: bool,
+    covariance: OlsCovKind,
 }
 
 #[pymethods]
@@ -110,7 +181,49 @@ impl Ols {
         Ols {
             add_intercept,
             feature_names,
+            stable: false,
+            covariance: OlsCovKind::Nonrobust,
         }
+    }
+
+    /// Use SVD decomposition for coefficient estimation (more stable for
+    /// poorly conditioned designs, slower than the default Cholesky path).
+    fn stable(&mut self) {
+        self.stable = true;
+    }
+
+    /// Use HC1 robust standard errors (statsmodels' common robust default).
+    fn robust(&mut self) {
+        self.covariance = OlsCovKind::Hc1;
+    }
+
+    /// Use a specific heteroskedasticity-robust covariance estimator:
+    /// one of `"nonrobust"`, `"hc0"`, `"hc1"`, `"hc2"`, or `"hc3"`.
+    fn with_covariance(&mut self, method: &str) -> PyResult<()> {
+        self.covariance = match method.to_lowercase().as_str() {
+            "nonrobust" => OlsCovKind::Nonrobust,
+            "hc0" => OlsCovKind::Hc0,
+            "hc1" => OlsCovKind::Hc1,
+            "hc2" => OlsCovKind::Hc2,
+            "hc3" => OlsCovKind::Hc3,
+            other => {
+                return Err(to_py_err(format!(
+                    "unknown covariance method '{other}', expected 'nonrobust', 'hc0', 'hc1', 'hc2', or 'hc3'"
+                )))
+            }
+        };
+        Ok(())
+    }
+
+    /// Use Newey-West HAC standard errors with the given number of Bartlett
+    /// lags (for time series regressions with serially correlated residuals).
+    fn hac(&mut self, lags: usize) {
+        self.covariance = OlsCovKind::Hac(lags);
+    }
+
+    /// Use one-way cluster-robust standard errors.
+    fn cluster_robust(&mut self, groups: Vec<usize>) {
+        self.covariance = OlsCovKind::Cluster(groups);
     }
 
     fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<OlsResult> {
@@ -121,6 +234,20 @@ impl Ols {
         if let Some(names) = &self.feature_names {
             model = model.with_feature_names(names.clone());
         }
+        if self.stable {
+            model = model.stable();
+        }
+        model = match &self.covariance {
+            OlsCovKind::Nonrobust => {
+                model.with_covariance(::inferust::covariance::CovType::Nonrobust)
+            }
+            OlsCovKind::Hc0 => model.with_covariance(::inferust::covariance::CovType::Hc0),
+            OlsCovKind::Hc1 => model.with_covariance(::inferust::covariance::CovType::Hc1),
+            OlsCovKind::Hc2 => model.with_covariance(::inferust::covariance::CovType::Hc2),
+            OlsCovKind::Hc3 => model.with_covariance(::inferust::covariance::CovType::Hc3),
+            OlsCovKind::Hac(lags) => model.hac(*lags),
+            OlsCovKind::Cluster(groups) => model.cluster_robust(groups.clone()),
+        };
         let result = model.fit(&x, &y).map_err(to_py_err)?;
         Ok(ols_result_from_rust(result))
     }
@@ -5370,6 +5497,8 @@ impl Plot {
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
     m.add_class::<OlsResult>()?;
+    m.add_class::<OlsDiagnostics>()?;
+    m.add_class::<OlsInfluence>()?;
     m.add_class::<Wls>()?;
     m.add_class::<RegularizedResult>()?;
     m.add_class::<Ridge>()?;

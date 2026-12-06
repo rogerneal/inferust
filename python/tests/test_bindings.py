@@ -668,3 +668,72 @@ def test_time_series_diagnostics():
     assert len(irf) == 3
     assert len(irf[0]) == 2
     assert len(irf[0][0]) == 2
+
+
+def test_ols_covariance_options_and_diagnostics():
+    import random
+
+    random.seed(7)
+    n = 60
+    x = []
+    y = []
+    for i in range(n):
+        x1 = i * 0.1
+        x.append([x1])
+        y.append(2.0 + 3.0 * x1 + random.gauss(0, 1.0))
+
+    base = inferust.Ols().fit(x, y)
+    assert _all_finite(base.coefficients)
+
+    robust_model = inferust.Ols()
+    robust_model.robust()
+    robust_result = robust_model.fit(x, y)
+    assert _all_finite(robust_result.std_errors)
+
+    hc3_model = inferust.Ols()
+    hc3_model.with_covariance("hc3")
+    hc3_result = hc3_model.fit(x, y)
+    assert _all_finite(hc3_result.std_errors)
+
+    hac_model = inferust.Ols()
+    hac_model.hac(2)
+    hac_result = hac_model.fit(x, y)
+    assert _all_finite(hac_result.std_errors)
+
+    groups = [i % 5 for i in range(n)]
+    cluster_model = inferust.Ols()
+    cluster_model.cluster_robust(groups)
+    cluster_result = cluster_model.fit(x, y)
+    assert _all_finite(cluster_result.std_errors)
+
+    stable_model = inferust.Ols()
+    stable_model.stable()
+    stable_result = stable_model.fit(x, y)
+    assert _all_finite(stable_result.coefficients)
+
+    try:
+        bad_model = inferust.Ols()
+        bad_model.with_covariance("not-a-method")
+        bad_model.fit(x, y)
+        raise AssertionError("expected a ValueError for an unknown covariance method")
+    except ValueError:
+        pass
+
+    diag = base.diagnostics()
+    for v in (
+        diag.durbin_watson,
+        diag.jarque_bera,
+        diag.jarque_bera_p_value,
+        diag.skewness,
+        diag.kurtosis,
+        diag.condition_number,
+    ):
+        assert math.isfinite(v)
+
+    influence = base.influence()
+    assert len(influence.leverage) == n
+    assert len(influence.studentized_residuals) == n
+    assert len(influence.cooks_distance) == n
+    assert len(influence.dffits_internal) == n
+    assert _all_finite(influence.leverage)
+    assert _all_finite(influence.cooks_distance)
