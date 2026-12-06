@@ -34,6 +34,124 @@ class Wls:
         self, x: list[list[float]], y: list[float], weights: list[float]
     ) -> OlsResult: ...
 
+class RegularizedResult:
+    coefficients: list[float]
+    feature_names: list[str]
+    fitted_values: list[float]
+    residuals: list[float]
+    r_squared: float
+    n: int
+    k: int
+    alpha: float
+    l1_ratio: float
+    n_iter: int
+    converged: bool
+
+class Ridge:
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        add_intercept: bool = True,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RegularizedResult: ...
+
+class Lasso:
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        add_intercept: bool = True,
+        max_iter: int = 5000,
+        tolerance: float = 1e-10,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RegularizedResult: ...
+
+class ElasticNet:
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        l1_ratio: float = 0.5,
+        add_intercept: bool = True,
+        max_iter: int = 5000,
+        tolerance: float = 1e-10,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RegularizedResult: ...
+
+class RollingOlsResult:
+    coefficients: list[list[float]]
+    std_errors: list[list[float]]
+    r_squared: list[float]
+    mse_resid: list[float]
+    window: int
+    n_windows: int
+    feature_names: list[str]
+    def slopes(self) -> list[float]: ...
+
+class RollingOls:
+    def __init__(
+        self,
+        window: int,
+        add_intercept: bool = True,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RollingOlsResult: ...
+
+class RecursiveOlsResult:
+    coefficients: list[list[float]]
+    recursive_residuals: list[float]
+    cusum: list[float]
+    cusum_boundary: list[float]
+    sigma: float
+    init_obs: int
+    n: int
+    feature_names: list[str]
+    def cusum_reject(self) -> bool: ...
+
+class RecursiveOls:
+    def __init__(
+        self,
+        add_intercept: bool = True,
+        init_obs: Optional[int] = None,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RecursiveOlsResult: ...
+
+class GlsResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    t_statistics: list[float]
+    p_values: list[float]
+    r_squared: float
+    adj_r_squared: float
+    mse_resid: float
+    fitted_values: list[float]
+    residuals: list[float]
+    n: int
+    k: int
+    df_resid: int
+    feature_names: list[str]
+    rho: float
+
+class Gls:
+    def __init__(
+        self, add_intercept: bool = True, feature_names: Optional[list[str]] = None
+    ) -> None: ...
+    def fit(
+        self, x: list[list[float]], y: list[float], omega: list[float]
+    ) -> GlsResult: ...
+
+class Fgls:
+    def __init__(
+        self,
+        add_intercept: bool = True,
+        max_iter: int = 50,
+        tolerance: float = 1e-8,
+        feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> GlsResult: ...
+
 class LogisticResult:
     coefficients: list[float]
     std_errors: list[float]

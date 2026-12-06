@@ -150,6 +150,485 @@ impl Wls {
     }
 }
 
+/// Shared result of [`Ridge`], [`Lasso`], and [`ElasticNet`].
+#[pyclass(module = "inferust")]
+struct RegularizedResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    r_squared: f64,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    alpha: f64,
+    #[pyo3(get)]
+    l1_ratio: f64,
+    #[pyo3(get)]
+    n_iter: usize,
+    #[pyo3(get)]
+    converged: bool,
+}
+
+fn regularized_result_from_rust(
+    result: ::inferust::regression::RegularizedResult,
+) -> RegularizedResult {
+    RegularizedResult {
+        coefficients: result.coefficients.clone(),
+        feature_names: result.feature_names.clone(),
+        fitted_values: result.fitted_values.clone(),
+        residuals: result.residuals.clone(),
+        r_squared: result.r_squared,
+        n: result.n,
+        k: result.k,
+        alpha: result.alpha,
+        l1_ratio: result.l1_ratio,
+        n_iter: result.n_iter,
+        converged: result.converged,
+    }
+}
+
+/// Ridge (L2-penalized) linear regression, closed-form.
+///
+/// >>> import inferust
+/// >>> model = inferust.Ridge(alpha=1.0)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct Ridge {
+    alpha: f64,
+    add_intercept: bool,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl Ridge {
+    #[new]
+    #[pyo3(signature = (alpha=1.0, add_intercept=true, feature_names=None))]
+    fn new(alpha: f64, add_intercept: bool, feature_names: Option<Vec<String>>) -> Self {
+        Ridge {
+            alpha,
+            add_intercept,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RegularizedResult> {
+        let mut model = ::inferust::regression::Ridge::new(self.alpha);
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(regularized_result_from_rust(result))
+    }
+}
+
+/// Lasso (L1-penalized) linear regression via coordinate descent.
+///
+/// >>> import inferust
+/// >>> model = inferust.Lasso(alpha=0.1)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct Lasso {
+    alpha: f64,
+    add_intercept: bool,
+    max_iter: usize,
+    tolerance: f64,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl Lasso {
+    #[new]
+    #[pyo3(signature = (alpha=1.0, add_intercept=true, max_iter=5000, tolerance=1e-10, feature_names=None))]
+    fn new(
+        alpha: f64,
+        add_intercept: bool,
+        max_iter: usize,
+        tolerance: f64,
+        feature_names: Option<Vec<String>>,
+    ) -> Self {
+        Lasso {
+            alpha,
+            add_intercept,
+            max_iter,
+            tolerance,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RegularizedResult> {
+        let mut model = ::inferust::regression::Lasso::new(self.alpha)
+            .max_iter(self.max_iter)
+            .tolerance(self.tolerance);
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(regularized_result_from_rust(result))
+    }
+}
+
+/// Elastic Net regression (convex combination of L1/L2 penalties) via
+/// coordinate descent. `l1_ratio=0` is ridge, `l1_ratio=1` is lasso.
+///
+/// >>> import inferust
+/// >>> model = inferust.ElasticNet(alpha=0.1, l1_ratio=0.5)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct ElasticNet {
+    alpha: f64,
+    l1_ratio: f64,
+    add_intercept: bool,
+    max_iter: usize,
+    tolerance: f64,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl ElasticNet {
+    #[new]
+    #[pyo3(signature = (alpha=1.0, l1_ratio=0.5, add_intercept=true, max_iter=5000, tolerance=1e-10, feature_names=None))]
+    fn new(
+        alpha: f64,
+        l1_ratio: f64,
+        add_intercept: bool,
+        max_iter: usize,
+        tolerance: f64,
+        feature_names: Option<Vec<String>>,
+    ) -> Self {
+        ElasticNet {
+            alpha,
+            l1_ratio,
+            add_intercept,
+            max_iter,
+            tolerance,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RegularizedResult> {
+        let mut model = ::inferust::regression::ElasticNet::new(self.alpha, self.l1_ratio)
+            .max_iter(self.max_iter)
+            .tolerance(self.tolerance);
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(regularized_result_from_rust(result))
+    }
+}
+
+/// Fitted [`RollingOls`] result: per-window coefficient/SE/R² paths.
+#[pyclass(module = "inferust")]
+struct RollingOlsResult {
+    #[pyo3(get)]
+    coefficients: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    std_errors: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    r_squared: Vec<f64>,
+    #[pyo3(get)]
+    mse_resid: Vec<f64>,
+    #[pyo3(get)]
+    window: usize,
+    #[pyo3(get)]
+    n_windows: usize,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+}
+
+#[pymethods]
+impl RollingOlsResult {
+    fn slopes(&self) -> Vec<f64> {
+        self.coefficients
+            .iter()
+            .map(|c| c.last().copied().unwrap_or(f64::NAN))
+            .collect()
+    }
+}
+
+/// OLS fit inside a sliding window of fixed width, producing per-window
+/// coefficient paths that reveal structural change over time.
+///
+/// >>> import inferust
+/// >>> model = inferust.RollingOls(window=8)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct RollingOls {
+    window: usize,
+    add_intercept: bool,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl RollingOls {
+    #[new]
+    #[pyo3(signature = (window, add_intercept=true, feature_names=None))]
+    fn new(window: usize, add_intercept: bool, feature_names: Option<Vec<String>>) -> Self {
+        RollingOls {
+            window,
+            add_intercept,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RollingOlsResult> {
+        let mut model = ::inferust::regression::RollingOls::new(self.window);
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(RollingOlsResult {
+            coefficients: result.coefficients,
+            std_errors: result.std_errors,
+            r_squared: result.r_squared,
+            mse_resid: result.mse_resid,
+            window: result.window,
+            n_windows: result.n_windows,
+            feature_names: result.feature_names,
+        })
+    }
+}
+
+/// Fitted [`RecursiveOls`] result: coefficient path, recursive residuals,
+/// and the CUSUM structural-stability test.
+#[pyclass(module = "inferust")]
+struct RecursiveOlsResult {
+    #[pyo3(get)]
+    coefficients: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    recursive_residuals: Vec<f64>,
+    #[pyo3(get)]
+    cusum: Vec<f64>,
+    #[pyo3(get)]
+    cusum_boundary: Vec<f64>,
+    #[pyo3(get)]
+    sigma: f64,
+    #[pyo3(get)]
+    init_obs: usize,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+}
+
+#[pymethods]
+impl RecursiveOlsResult {
+    /// `True` if the CUSUM statistic ever exceeds the 5% boundary.
+    fn cusum_reject(&self) -> bool {
+        let boundary = self.cusum_boundary.last().copied().unwrap_or(f64::INFINITY);
+        self.cusum.iter().any(|&c| c.abs() > boundary)
+    }
+}
+
+/// OLS fit incrementally one observation at a time (Sherman-Morrison rank-1
+/// update), with a recursive-residual CUSUM structural-stability test.
+///
+/// >>> import inferust
+/// >>> model = inferust.RecursiveOls()
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct RecursiveOls {
+    add_intercept: bool,
+    init_obs: Option<usize>,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl RecursiveOls {
+    #[new]
+    #[pyo3(signature = (add_intercept=true, init_obs=None, feature_names=None))]
+    fn new(
+        add_intercept: bool,
+        init_obs: Option<usize>,
+        feature_names: Option<Vec<String>>,
+    ) -> Self {
+        RecursiveOls {
+            add_intercept,
+            init_obs,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RecursiveOlsResult> {
+        let mut model = ::inferust::regression::RecursiveOls::new();
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(k) = self.init_obs {
+            model = model.init_obs(k);
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(RecursiveOlsResult {
+            coefficients: result.coefficients,
+            recursive_residuals: result.recursive_residuals,
+            cusum: result.cusum,
+            cusum_boundary: result.cusum_boundary,
+            sigma: result.sigma,
+            init_obs: result.init_obs,
+            n: result.n,
+            feature_names: result.feature_names,
+        })
+    }
+}
+
+/// Result of fitting [`Gls`] or [`Fgls`].
+#[pyclass(module = "inferust")]
+struct GlsResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    t_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    r_squared: f64,
+    #[pyo3(get)]
+    adj_r_squared: f64,
+    #[pyo3(get)]
+    mse_resid: f64,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    n: usize,
+    #[pyo3(get)]
+    k: usize,
+    #[pyo3(get)]
+    df_resid: usize,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    rho: f64,
+}
+
+fn gls_result_from_rust(result: ::inferust::regression::GlsResult) -> GlsResult {
+    GlsResult {
+        coefficients: result.coefficients,
+        std_errors: result.std_errors,
+        t_statistics: result.t_statistics,
+        p_values: result.p_values,
+        r_squared: result.r_squared,
+        adj_r_squared: result.adj_r_squared,
+        mse_resid: result.mse_resid,
+        fitted_values: result.fitted_values,
+        residuals: result.residuals,
+        n: result.n,
+        k: result.k,
+        df_resid: result.df_resid,
+        feature_names: result.feature_names,
+        rho: result.rho,
+    }
+}
+
+/// Generalized least squares given an explicit n×n error covariance matrix.
+///
+/// >>> import inferust
+/// >>> model = inferust.Gls()
+/// >>> result = model.fit(x, y, omega)  # omega is a flat row-major n*n list
+#[pyclass(module = "inferust")]
+struct Gls {
+    add_intercept: bool,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl Gls {
+    #[new]
+    #[pyo3(signature = (add_intercept=true, feature_names=None))]
+    fn new(add_intercept: bool, feature_names: Option<Vec<String>>) -> Self {
+        Gls {
+            add_intercept,
+            feature_names,
+        }
+    }
+
+    /// `omega` is the n x n error covariance matrix, flattened row-major.
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>, omega: Vec<f64>) -> PyResult<GlsResult> {
+        let mut model = ::inferust::regression::Gls::new();
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y, &omega).map_err(to_py_err)?;
+        Ok(gls_result_from_rust(result))
+    }
+}
+
+/// Feasible GLS: estimates an AR(1) error structure from OLS residuals, then
+/// refits via GLS (Cochrane-Orcutt style).
+///
+/// >>> import inferust
+/// >>> model = inferust.Fgls()
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct Fgls {
+    add_intercept: bool,
+    max_iter: usize,
+    tolerance: f64,
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl Fgls {
+    #[new]
+    #[pyo3(signature = (add_intercept=true, max_iter=50, tolerance=1e-8, feature_names=None))]
+    fn new(
+        add_intercept: bool,
+        max_iter: usize,
+        tolerance: f64,
+        feature_names: Option<Vec<String>>,
+    ) -> Self {
+        Fgls {
+            add_intercept,
+            max_iter,
+            tolerance,
+            feature_names,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<GlsResult> {
+        let mut model = ::inferust::regression::Fgls::new()
+            .max_iter(self.max_iter)
+            .tolerance(self.tolerance);
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(gls_result_from_rust(result))
+    }
+}
+
 /// Result of fitting a [`Logistic`] model.
 #[pyclass(module = "inferust")]
 struct LogisticResult {
@@ -4653,6 +5132,17 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
     m.add_class::<OlsResult>()?;
     m.add_class::<Wls>()?;
+    m.add_class::<RegularizedResult>()?;
+    m.add_class::<Ridge>()?;
+    m.add_class::<Lasso>()?;
+    m.add_class::<ElasticNet>()?;
+    m.add_class::<RollingOlsResult>()?;
+    m.add_class::<RollingOls>()?;
+    m.add_class::<RecursiveOlsResult>()?;
+    m.add_class::<RecursiveOls>()?;
+    m.add_class::<GlsResult>()?;
+    m.add_class::<Gls>()?;
+    m.add_class::<Fgls>()?;
     m.add_class::<QuantileRegressionResult>()?;
     m.add_class::<QuantileRegression>()?;
     m.add_class::<Logistic>()?;

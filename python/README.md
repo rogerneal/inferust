@@ -9,7 +9,8 @@ OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
 Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer,
 TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, Plot,
-QuantileRegression, and PanelOls, plus a `DataFrame` for R-style formula
+QuantileRegression, Ridge, Lasso, ElasticNet, RollingOls, RecursiveOls,
+Gls, Fgls, and PanelOls, plus a `DataFrame` for R-style formula
 fitting (`"y ~ x1 + C(group)"`) that now covers the full model surface
 (OLS, WLS, quantile, logistic, Poisson, Probit, negative binomial,
 multinomial/ordered logit, zero-inflated Poisson, Gamma,
@@ -135,6 +136,20 @@ mixed_result = df.mixed("y ~ x1", "group_col")
 
 # Quantile regression (median regression with quantile=0.5)
 qr_result = inferust.QuantileRegression(0.5).fit(x, y)
+
+# Ridge / Lasso / Elastic Net regularized regression
+ridge_result = inferust.Ridge(alpha=1.0).fit(x, y)
+lasso_result = inferust.Lasso(alpha=0.1).fit(x, y)
+enet_result = inferust.ElasticNet(alpha=0.1, l1_ratio=0.5).fit(x, y)
+
+# Rolling OLS (per-window coefficient paths) and recursive OLS + CUSUM
+rolling_result = inferust.RollingOls(window=12).fit(x, y)
+recursive_result = inferust.RecursiveOls().fit(x, y)
+is_unstable = recursive_result.cusum_reject()
+
+# GLS (explicit n x n error covariance) and feasible GLS (AR(1) errors)
+gls_result = inferust.Gls().fit(x, y, omega)  # omega is a flat n*n list
+fgls_result = inferust.Fgls().fit(x, y)
 ```
 
 ```python

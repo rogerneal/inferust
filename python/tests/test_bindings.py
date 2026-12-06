@@ -499,3 +499,43 @@ def test_quantile_regression_standalone():
     assert _all_finite(result.coefficients)
     assert result.quantile == 0.5
     assert result.converged
+
+
+def test_regularized_and_robust_regression_extensions():
+    import random
+
+    random.seed(3)
+    n = 40
+    x1 = [random.gauss(0, 1) for _ in range(n)]
+    x2 = [random.gauss(0, 1) for _ in range(n)]
+    y = [1.0 + 2.0 * a + 0.5 * b + random.gauss(0, 0.2) for a, b in zip(x1, x2)]
+    x = [[a, b] for a, b in zip(x1, x2)]
+
+    ridge = inferust.Ridge(alpha=0.5).fit(x, y)
+    assert _all_finite(ridge.coefficients)
+    assert ridge.converged
+
+    lasso = inferust.Lasso(alpha=0.05).fit(x, y)
+    assert _all_finite(lasso.coefficients)
+    assert lasso.converged
+
+    enet = inferust.ElasticNet(alpha=0.05, l1_ratio=0.5).fit(x, y)
+    assert _all_finite(enet.coefficients)
+    assert enet.converged
+
+    rolling = inferust.RollingOls(window=10).fit([[v] for v in x1], y)
+    assert rolling.n_windows == n - 10 + 1
+    assert _all_finite(rolling.slopes())
+
+    recursive = inferust.RecursiveOls().fit([[v] for v in x1], y)
+    assert recursive.n == n
+    assert isinstance(recursive.cusum_reject(), bool)
+
+    omega = [1.0 if i == j else 0.0 for i in range(n) for j in range(n)]
+    gls_result = inferust.Gls().fit([[v] for v in x1], y, omega)
+    assert _all_finite(gls_result.coefficients)
+    assert gls_result.rho == 0.0
+
+    fgls_result = inferust.Fgls().fit([[v] for v in x1], y)
+    assert _all_finite(fgls_result.coefficients)
+    assert math.isfinite(fgls_result.rho)

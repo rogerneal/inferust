@@ -9,7 +9,8 @@
 //! Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 //! RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore,
 //! MiceImputer, TTestPower, TTestIndPower, NormalIndPower,
-//! FTestAnovaPower, Plot, QuantileRegression, and PanelOls, plus a
+//! FTestAnovaPower, Plot, QuantileRegression, Ridge, Lasso, ElasticNet,
+//! RollingOls, RecursiveOls, Gls, Fgls, and PanelOls, plus a
 //! formula-based `DataFrame` whose formula methods now cover the full
 //! model surface (OLS, WLS, quantile, logistic, Poisson, Probit, negative
 //! binomial, multinomial/ordered logit, zero-inflated Poisson, Gamma,

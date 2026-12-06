@@ -2,6 +2,26 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.10.0] - 2026-12-06
+
+### Added
+
+- **`Ridge` / `Lasso` / `ElasticNet`** - regularized linear regression
+  (closed-form ridge; coordinate-descent lasso/elastic net), newly bound
+  from `inferust::regression::regularized`, returning a shared
+  `RegularizedResult`.
+- **`RollingOls` / `RollingOlsResult`** - OLS fit inside a sliding window,
+  producing per-window coefficient/SE/R² paths (`.slopes()` helper).
+- **`RecursiveOls` / `RecursiveOlsResult`** - incremental OLS via the
+  Sherman-Morrison update, with recursive residuals and a CUSUM
+  structural-stability test (`.cusum_reject()`).
+- **`Gls` / `Fgls`** - generalized least squares given an explicit n×n
+  error covariance matrix, and feasible GLS with an estimated AR(1) error
+  structure (Cochrane-Orcutt style), sharing a new `GlsResult`.
+
+This is a version bump of the separately-versioned `inferust` PyPI
+package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.9.0] - 2026-12-06
 
 ### Added
