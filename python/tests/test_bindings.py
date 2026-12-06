@@ -384,3 +384,17 @@ def test_power_proportion_and_plotting():
     ).startswith("<svg")
     assert inferust.residual_plot_svg([1.0, 2.0, 3.0], [0.1, -0.2, 0.05]).startswith("<svg")
     assert inferust.acf_plot_svg([1.0, 0.5, 0.2, 0.1]).startswith("<svg")
+
+
+def test_plot_builder():
+    plot = inferust.Plot()
+    plot.title("Example")
+    plot.xlabel("x")
+    plot.ylabel("y")
+    plot.line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0], "y=x^2")
+    plot.scatter([1.0, 2.0], [2.0, 3.0], "pts")
+    plot.bar([1.0, 2.0], [3.0, 5.0], "bars")
+    plot.step([1.0, 2.0, 3.0], [1.0, 1.0, 2.0], "step")
+    plot.band([1.0, 2.0, 3.0], [0.5, 1.0, 1.5], [1.5, 2.0, 2.5])
+    plot.hline(1.5, dashed=True)
+    assert plot.to_svg().startswith("<svg")

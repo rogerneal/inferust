@@ -2,6 +2,20 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.7.0] - 2026-12-06
+
+### Added
+
+- **`Plot`** - full-featured SVG/ASCII plot builder: line, scatter, bar,
+  step, and shaded-band series, plus horizontal reference lines, built
+  via a mutable builder (`.title`, `.xlabel`, `.ylabel`, `.width`,
+  `.height`, `.line`, `.scatter`, `.bar`, `.step`, `.band`, `.hline`)
+  and rendered with `.to_svg()` or written directly with `.save(path)`.
+
+  All built and verified end to end; 1 new pytest case covers the added
+  surface. This is a version bump of the separately-versioned `inferust`
+  PyPI package only; the Rust crate's public API is unchanged.
+
 ## Python package [0.6.0] - 2026-12-06
 
 ### Added

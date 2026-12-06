@@ -9,7 +9,7 @@
 //! Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 //! RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore,
 //! MiceImputer, TTestPower, TTestIndPower, NormalIndPower,
-//! FTestAnovaPower, and PanelOls, plus a formula-based `DataFrame`,
+//! FTestAnovaPower, Plot, and PanelOls, plus a formula-based `DataFrame`,
 //! hypothesis tests, contingency tables, regression diagnostics, MANOVA,
 //! PCA, seasonal decomposition, evaluation metrics, correlation,
 //! descriptive statistics, imputation, proportion inference, and SVG

@@ -8,7 +8,7 @@ Poisson, Gamma, InverseGaussian, NegativeBinomial, MultinomialLogit,
 OrderedLogit, ZeroInflatedPoisson, KaplanMeier, CoxPh, MixedLinear, Gee,
 Arima, Sarima, Sarimax, Var, Vecm, Varmax, Gam, Iv2Sls, LocalLevelModel,
 RobustLinearModel, ExponentialSmoothing, Stl, PropensityScore, MiceImputer,
-TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, and PanelOls, plus a `DataFrame` for R-style formula fitting
+TTestPower, TTestIndPower, NormalIndPower, FTestAnovaPower, Plot, and PanelOls, plus a `DataFrame` for R-style formula fitting
 (`"y ~ x1 + C(group)"`). Also includes the hypothesis-testing module
 (t-tests, chi-squared, ANOVA, Tukey HSD, multiple-testing corrections,
 Mann-Whitney, Kruskal-Wallis, Wilcoxon signed-rank, sign test, KS tests,

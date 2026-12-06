@@ -3937,6 +3937,136 @@ fn acf_plot_svg(acf: Vec<f64>, options: Option<PlotOptions>) -> PyResult<String>
     ::inferust::graphics::acf_plot_svg(&acf, opts.to_rust()).map_err(to_py_err)
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// Full-featured SVG/ASCII plot builder
+// ═══════════════════════════════════════════════════════════════════════
+
+#[derive(Clone)]
+enum PlotOp {
+    Line(Vec<f64>, Vec<f64>, String),
+    Scatter(Vec<f64>, Vec<f64>, String),
+    Bar(Vec<f64>, Vec<f64>, String),
+    Step(Vec<f64>, Vec<f64>, String),
+    Band(Vec<f64>, Vec<f64>, Vec<f64>),
+    HLine(f64, bool),
+}
+
+/// Full-featured SVG/ASCII plot builder: line, scatter, bar, step, band,
+/// and horizontal reference-line series.
+///
+/// >>> import inferust
+/// >>> plot = inferust.Plot()
+/// >>> plot.title("Example")
+/// >>> plot.line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0], "y = x^2")
+/// >>> svg = plot.to_svg()
+#[pyclass(module = "inferust")]
+#[derive(Default, Clone)]
+struct Plot {
+    title: Option<String>,
+    xlabel: Option<String>,
+    ylabel: Option<String>,
+    width: Option<f64>,
+    height: Option<f64>,
+    ops: Vec<PlotOp>,
+}
+
+#[pymethods]
+impl Plot {
+    #[new]
+    fn new() -> Self {
+        Plot::default()
+    }
+
+    fn title(&mut self, title: String) {
+        self.title = Some(title);
+    }
+
+    fn xlabel(&mut self, label: String) {
+        self.xlabel = Some(label);
+    }
+
+    fn ylabel(&mut self, label: String) {
+        self.ylabel = Some(label);
+    }
+
+    fn width(&mut self, width: f64) {
+        self.width = Some(width);
+    }
+
+    fn height(&mut self, height: f64) {
+        self.height = Some(height);
+    }
+
+    #[pyo3(signature = (x, y, label=""))]
+    fn line(&mut self, x: Vec<f64>, y: Vec<f64>, label: &str) {
+        self.ops.push(PlotOp::Line(x, y, label.to_string()));
+    }
+
+    #[pyo3(signature = (x, y, label=""))]
+    fn scatter(&mut self, x: Vec<f64>, y: Vec<f64>, label: &str) {
+        self.ops.push(PlotOp::Scatter(x, y, label.to_string()));
+    }
+
+    #[pyo3(signature = (x, heights, label=""))]
+    fn bar(&mut self, x: Vec<f64>, heights: Vec<f64>, label: &str) {
+        self.ops.push(PlotOp::Bar(x, heights, label.to_string()));
+    }
+
+    #[pyo3(signature = (x, y, label=""))]
+    fn step(&mut self, x: Vec<f64>, y: Vec<f64>, label: &str) {
+        self.ops.push(PlotOp::Step(x, y, label.to_string()));
+    }
+
+    fn band(&mut self, x: Vec<f64>, lo: Vec<f64>, hi: Vec<f64>) {
+        self.ops.push(PlotOp::Band(x, lo, hi));
+    }
+
+    #[pyo3(signature = (y, dashed=false))]
+    fn hline(&mut self, y: f64, dashed: bool) {
+        self.ops.push(PlotOp::HLine(y, dashed));
+    }
+
+    fn to_svg(&self) -> String {
+        self.build().to_svg()
+    }
+
+    fn save(&self, path: &str) -> PyResult<()> {
+        self.build().save(path).map_err(to_py_err)
+    }
+}
+
+impl Plot {
+    fn build(&self) -> ::inferust::plot::Plot {
+        let mut plot = ::inferust::plot::Plot::new();
+        if let Some(t) = &self.title {
+            plot = plot.title(t.clone());
+        }
+        if let Some(l) = &self.xlabel {
+            plot = plot.xlabel(l.clone());
+        }
+        if let Some(l) = &self.ylabel {
+            plot = plot.ylabel(l.clone());
+        }
+        if let Some(w) = self.width {
+            plot = plot.width(w);
+        }
+        if let Some(h) = self.height {
+            plot = plot.height(h);
+        }
+        for op in &self.ops {
+            plot = match op {
+                PlotOp::Line(x, y, label) => plot.line(x, y, label.clone()),
+                PlotOp::Scatter(x, y, label) => plot.scatter(x, y, label.clone()),
+                PlotOp::Bar(x, heights, label) => plot.bar(x, heights, label.clone()),
+                PlotOp::Step(x, y, label) => plot.step(x, y, label.clone()),
+                PlotOp::Band(x, lo, hi) => plot.band(x, lo, hi),
+                PlotOp::HLine(y, dashed) => plot.hline(*y, *dashed),
+            };
+        }
+        plot
+    }
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -4080,5 +4210,6 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scatter_plot_svg, m)?)?;
     m.add_function(wrap_pyfunction!(residual_plot_svg, m)?)?;
     m.add_function(wrap_pyfunction!(acf_plot_svg, m)?)?;
+    m.add_class::<Plot>()?;
     Ok(())
 }
