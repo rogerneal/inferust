@@ -62,9 +62,7 @@ struct LikelihoodRatioTest {
     p_value: f64,
 }
 
-fn likelihood_ratio_test_from_rust(
-    r: ::inferust::glm::LikelihoodRatioTest,
-) -> LikelihoodRatioTest {
+fn likelihood_ratio_test_from_rust(r: ::inferust::glm::LikelihoodRatioTest) -> LikelihoodRatioTest {
     LikelihoodRatioTest {
         statistic: r.statistic,
         df: r.df,
@@ -141,7 +139,9 @@ fn glm_prediction_interval_from_rust(
 fn glm_prediction_intervals_from_rust(
     rs: Vec<::inferust::glm::PredictionInterval>,
 ) -> Vec<GlmPredictionInterval> {
-    rs.into_iter().map(glm_prediction_interval_from_rust).collect()
+    rs.into_iter()
+        .map(glm_prediction_interval_from_rust)
+        .collect()
 }
 
 /// Average marginal effect of a logistic-regression predictor, with its
@@ -2058,7 +2058,9 @@ impl AutoRegressive {
     }
 
     fn fit(&self, y: Vec<f64>) -> PyResult<AutoRegressiveResult> {
-        let result = RsAutoRegressive::new(self.lags).fit(&y).map_err(to_py_err)?;
+        let result = RsAutoRegressive::new(self.lags)
+            .fit(&y)
+            .map_err(to_py_err)?;
         Ok(AutoRegressiveResult {
             intercept: result.intercept,
             coefficients: result.coefficients.clone(),
