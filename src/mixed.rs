@@ -179,21 +179,10 @@ impl MixedLinearModel {
             for idx in &group_indices {
                 let n_i = idx.len() as f64;
                 let c = sigma2_b / (sigma2_e + n_i * sigma2_b);
-                // X_i rows
-                let x_i: DMatrix<f64> = DMatrix::from_rows(
-                    &idx.iter()
-                        .map(|&j| x_mat.row(j).clone_owned())
-                        .collect::<Vec<_>>(),
-                );
-                let y_i: DVector<f64> = DVector::from_vec(idx.iter().map(|&j| y[j]).collect());
                 // X_i' V_i⁻¹ X_i = (1/σ²_e)(X_i'X_i - c X_i'11'X_i)
-                let xt_i = x_i.transpose();
-                let ones = DVector::from_element(idx.len(), 1.0_f64);
-                let xt_ones = &xt_i * &ones;
-                xvx += (&xt_i * &x_i - c * &xt_ones * xt_ones.transpose()) / sigma2_e;
-                let xt_y = &xt_i * &y_i;
-                let ones_y: f64 = y_i.sum();
-                xvy += (xt_y - c * &xt_ones * ones_y) / sigma2_e;
+                let (xtx_i, xt_ones_i, xt_y_i, y_sum) = group_moments(&x_mat, y, idx, k);
+                xvx += (&xtx_i - c * &xt_ones_i * xt_ones_i.transpose()) / sigma2_e;
+                xvy += (xt_y_i - c * &xt_ones_i * y_sum) / sigma2_e;
             }
             let new_beta = xvx
                 .clone()
@@ -437,19 +426,9 @@ impl MixedLinearModel {
             for idx in &group_indices {
                 let n_i = idx.len() as f64;
                 let c = sigma2_b / (sigma2_e + n_i * sigma2_b);
-                let x_i: DMatrix<f64> = DMatrix::from_rows(
-                    &idx.iter()
-                        .map(|&j| x_mat.row(j).clone_owned())
-                        .collect::<Vec<_>>(),
-                );
-                let y_i: DVector<f64> = DVector::from_vec(idx.iter().map(|&j| y[j]).collect());
-                let xt_i = x_i.transpose();
-                let ones = DVector::from_element(idx.len(), 1.0_f64);
-                let xt_ones = &xt_i * &ones;
-                xvx += (&xt_i * &x_i - c * &xt_ones * xt_ones.transpose()) / sigma2_e;
-                let xt_y = &xt_i * &y_i;
-                let ones_y: f64 = y_i.sum();
-                xvy += (xt_y - c * &xt_ones * ones_y) / sigma2_e;
+                let (xtx_i, xt_ones_i, xt_y_i, y_sum) = group_moments(&x_mat, y, idx, k);
+                xvx += (&xtx_i - c * &xt_ones_i * xt_ones_i.transpose()) / sigma2_e;
+                xvy += (xt_y_i - c * &xt_ones_i * y_sum) / sigma2_e;
             }
             beta = xvx
                 .clone()
@@ -595,6 +574,36 @@ impl MixedLinearModel {
 
 /// Accumulate GLS cross-products X'V⁻¹X and X'V⁻¹y for a random-intercept model
 /// using the Woodbury form of each group's Vᵢ = σ²_e I + σ²_b 11'.
+/// Accumulates `X_i'X_i`, `X_i'1`, `X_i'y` and `sum(y_i)` for one group's
+/// rows directly from `x_mat`, without allocating a temporary submatrix
+/// (`DMatrix::from_rows` + per-row `clone_owned`) the way the EM and REML
+/// loops here used to do on every iteration/evaluation for every group.
+fn group_moments(
+    x_mat: &DMatrix<f64>,
+    y: &[f64],
+    idx: &[usize],
+    k: usize,
+) -> (DMatrix<f64>, DVector<f64>, DVector<f64>, f64) {
+    let mut xtx_i = DMatrix::zeros(k, k);
+    let mut xt_ones_i = DVector::zeros(k);
+    let mut xt_y_i = DVector::zeros(k);
+    let mut y_sum = 0.0_f64;
+    for &j in idx {
+        let row = x_mat.row(j);
+        let yj = y[j];
+        y_sum += yj;
+        for a in 0..k {
+            let ra = row[a];
+            xt_ones_i[a] += ra;
+            xt_y_i[a] += ra * yj;
+            for b in 0..k {
+                xtx_i[(a, b)] += ra * row[b];
+            }
+        }
+    }
+    (xtx_i, xt_ones_i, xt_y_i, y_sum)
+}
+
 fn accumulate_gls(
     x_mat: &DMatrix<f64>,
     y: &[f64],
@@ -608,19 +617,9 @@ fn accumulate_gls(
     for idx in group_indices {
         let n_i = idx.len() as f64;
         let c = sigma2_b / (sigma2_e + n_i * sigma2_b);
-        let x_i: DMatrix<f64> = DMatrix::from_rows(
-            &idx.iter()
-                .map(|&j| x_mat.row(j).clone_owned())
-                .collect::<Vec<_>>(),
-        );
-        let y_i: DVector<f64> = DVector::from_vec(idx.iter().map(|&j| y[j]).collect());
-        let xt_i = x_i.transpose();
-        let ones = DVector::from_element(idx.len(), 1.0_f64);
-        let xt_ones = &xt_i * &ones;
-        xvx += (&xt_i * &x_i - c * &xt_ones * xt_ones.transpose()) / sigma2_e;
-        let xt_y = &xt_i * &y_i;
-        let ones_y: f64 = y_i.sum();
-        xvy += (xt_y - c * &xt_ones * ones_y) / sigma2_e;
+        let (xtx_i, xt_ones_i, xt_y_i, y_sum) = group_moments(x_mat, y, idx, k);
+        xvx += (&xtx_i - c * &xt_ones_i * xt_ones_i.transpose()) / sigma2_e;
+        xvy += (xt_y_i - c * &xt_ones_i * y_sum) / sigma2_e;
     }
     (xvx, xvy)
 }
@@ -644,15 +643,8 @@ fn exact_reml_loglik(
         let n_i = idx.len() as f64;
         let c = sigma2_b / (sigma2_e + n_i * sigma2_b);
         log_det_v += (n_i - 1.0) * sigma2_e.ln() + (sigma2_e + n_i * sigma2_b).ln();
-        let x_i: DMatrix<f64> = DMatrix::from_rows(
-            &idx.iter()
-                .map(|&j| x_mat.row(j).clone_owned())
-                .collect::<Vec<_>>(),
-        );
-        let xt_i = x_i.transpose();
-        let ones = DVector::from_element(idx.len(), 1.0_f64);
-        let xt_ones = &xt_i * &ones;
-        xvx += (&xt_i * &x_i - c * &xt_ones * xt_ones.transpose()) / sigma2_e;
+        let (xtx_i, xt_ones_i, _, _) = group_moments(x_mat, y, idx, k);
+        xvx += (&xtx_i - c * &xt_ones_i * xt_ones_i.transpose()) / sigma2_e;
         let mut r_sum = 0.0_f64;
         let mut r_sq = 0.0_f64;
         for &j in idx {
@@ -703,19 +695,9 @@ fn profile_reml_random_intercept(
         for idx in group_indices {
             let n_i = idx.len() as f64;
             let c = gamma / (1.0 + n_i * gamma);
-            let x_i: DMatrix<f64> = DMatrix::from_rows(
-                &idx.iter()
-                    .map(|&j| x_mat.row(j).clone_owned())
-                    .collect::<Vec<_>>(),
-            );
-            let y_i: DVector<f64> = DVector::from_vec(idx.iter().map(|&j| y[j]).collect());
-            let xt_i = x_i.transpose();
-            let ones = DVector::from_element(idx.len(), 1.0_f64);
-            let xt_ones = &xt_i * &ones;
-            xvx += &xt_i * &x_i - c * &xt_ones * xt_ones.transpose();
-            let xt_y = &xt_i * &y_i;
-            let ones_y: f64 = y_i.sum();
-            xvy += xt_y - c * &xt_ones * ones_y;
+            let (xtx_i, xt_ones_i, xt_y_i, y_sum) = group_moments(x_mat, y, idx, k);
+            xvx += &xtx_i - c * &xt_ones_i * xt_ones_i.transpose();
+            xvy += xt_y_i - c * &xt_ones_i * y_sum;
         }
         let beta = xvx
             .clone()

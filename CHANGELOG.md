@@ -2,6 +2,107 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.9.5] - 2026-12-13
+
+### Fixed
+
+Continued the estimator-suite benchmarking pass (same methodology as
+0.9.4) and found two more real bugs, both in iterative inner loops that
+discarded almost everything they computed except a coefficient vector:
+
+- **QuantileRegression (IRLS), ~10x** - every IRLS iteration ran a full
+  `Wls::fit` call: an SVD-based solve plus the entire OLS diagnostic
+  suite (standard errors, t/p-values, R^2, F-statistic, AIC/BIC,
+  leverage/hat values, condition number via eigendecomposition, full
+  covariance matrix) - all unused except `.coefficients`, on every one
+  of the ~124 iterations a typical fit takes. Replaced the inner loop
+  with the crate's shared `irls_weighted_solve` helper (the same weighted
+  normal-equations solve every other IRLS-based estimator here uses),
+  reusing one design matrix built before the loop; the full diagnostics
+  are still computed once, after convergence, exactly as before.
+  `quantile_reg` at n=10,000: ~180ms -> ~17ms. No change to any parity
+  test's expected values (`cargo test --release --test
+  parity_regression_quantile`).
+- **MixedLinearModel (EM + profile REML), ~2.7x** - the EM M-step, the
+  GLS accumulator, the exact REML log-likelihood, and the profile-REML
+  line search over gamma each rebuilt a per-group submatrix
+  (`DMatrix::from_rows` + a `clone_owned` per row) purely to compute
+  `X_i'X_i`, `X_i'1` and `X_i'y` - sums that don't need a submatrix at
+  all. With 500 groups and the profile-REML search alone evaluating its
+  objective roughly 165 times, that's on the order of 10^5 unnecessary
+  matrix allocations. Added a shared `group_moments` helper that
+  accumulates those sums directly from the rows, with no submatrix
+  allocation, and used it at all four call sites. `mixed_lm` at
+  n=10,000: ~207ms -> ~76ms. No change to any parity test's expected
+  values (`cargo test --release --test parity_mixed`).
+
+No Python-facing API change in either fix.
+
+## [0.9.4] - 2026-12-13
+
+### Fixed
+
+Benchmarked the full estimator suite at n=10,000 (`cargo run --release
+--example bench_all`) looking for outliers against comparable peer
+estimators, and found two real bugs:
+
+- **Gamma/InverseGaussian GLM, ~260x** - their final covariance-matrix
+  computation built a dense n x n diagonal weight matrix
+  (`DMatrix::from_diagonal`) and multiplied it out (`X' * diag(w) * X`),
+  rather than using the crate's own `accumulate_xtwx` helper (the
+  column-major, cache-friendly `X' diag(w) X` accumulation already used
+  by every GLM's IRLS inner loop, and by Logistic/Poisson here too).
+  `gamma_glm` at n=10,000: 635ms -> 2.6ms.
+- **OrderedLogit, ~55x** - the optimizer computed a BHHH (outer-product)
+  Hessian every iteration and then discarded it, taking a plain,
+  curvature-unscaled gradient-ascent step instead. That step is too small
+  to converge: the loop always ran the full `max_iter` (200) iterations
+  plus thousands of O(n) Armijo backtracking evaluations, dominated by
+  `exp()` calls in the logistic CDF/PDF. Switched to a BHHH/Gauss-Newton
+  step (solve `bhhh * direction = grad`, the standard use for an
+  outer-product Hessian approximation), keeping the same Armijo
+  backtracking as a safeguard. `ordered_logit` at n=10,000: 830ms -> 15ms;
+  typically converges in under 20 iterations instead of always hitting
+  200. No change to any parity test's expected values (`cargo test
+  --release` and the statsmodels-fixture parity suite both pass unchanged).
+
+## Python package [0.19.0] - 2026-12-13
+
+### Added
+
+Closes a round of Python-binding gaps found by auditing the Rust crate's
+public API against `python/src/lib.rs`: several result types and one
+whole model had real, tested Rust implementations with zero Python
+exposure.
+
+- **`LogisticResult`/`PoissonResult`/`GammaResult`/`InverseGaussianResult`**:
+  `.residuals()` (response/Pearson/deviance, as `GlmResiduals`) and
+  `.likelihood_ratio_test()` (as `LikelihoodRatioTest`), against the
+  intercept-only null model.
+- **`PoissonResult`/`GammaResult`**: `.fitted_mean_intervals(alpha)` and
+  `.predict_mean_intervals(x, alpha)`, both returning
+  `list[GlmPredictionInterval]` (mean/lower/upper on the response scale).
+- **`LogisticResult.classification_metrics(threshold)`** - accuracy,
+  precision, recall, F1, log loss, and Brier score at a probability
+  threshold, as `BinaryClassificationMetrics`.
+- **`LogisticResult.average_marginal_effects_summary(alpha)`** - delta-method
+  average marginal effects with standard errors, z-statistics, p-values,
+  and Wald CIs, as a list of `LogisticMarginalEffect`.
+- **`AutoRegressive(lags)` / `AutoRegressiveResult`** - a whole model class
+  (AR(p) fit by OLS, with `.forecast(history, steps)`) that existed in the
+  Rust crate but had never been bound to Python at all.
+
+## [0.9.3] - 2026-12-13
+
+### Fixed
+
+- **`InverseGaussianResult`** was missing `.residuals()` and
+  `.likelihood_ratio_test()` - every other GLM family (`Logistic`,
+  `Poisson`, `Gamma`) already had both. Added for parity, verified against
+  the model's own deviance (sum of squared deviance residuals equals
+  `.deviance`) since no statsmodels fixture exists yet for
+  inverse-Gaussian residuals.
+
 ## Python package [0.18.0] - 2026-12-06
 
 ### Added

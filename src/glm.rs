@@ -3,7 +3,7 @@ use statrs::distribution::{ChiSquared, ContinuousCDF, Normal};
 
 use crate::covariance::{sandwich_from_scores, CovType};
 use crate::error::{InferustError, Result};
-use crate::irls::irls_weighted_solve;
+use crate::irls::{accumulate_xtwx, irls_weighted_solve};
 use crate::post_estimation::validate_prediction_rows;
 
 /// GLM residual vectors using common statsmodels-compatible definitions.
@@ -1376,8 +1376,7 @@ impl Gamma {
             };
             w_final[i] = (safe_slope * safe_slope) / (mu_i * mu_i);
         }
-        let w_diag = DMatrix::from_diagonal(&DVector::from_column_slice(&w_final));
-        let xtwx = x_mat.transpose() * &w_diag * &x_mat;
+        let xtwx = accumulate_xtwx(&x_mat, &w_final, ncols);
 
         let pearson_chi_squared: f64 = y
             .iter()
@@ -1538,6 +1537,7 @@ pub struct InverseGaussianResult {
     pub n: usize,
     pub k: usize,
     pub feature_names: Vec<String>,
+    observed: Vec<f64>,
     link: InverseGaussianLink,
     iterations: usize,
 }
@@ -1562,6 +1562,49 @@ impl InverseGaussianResult {
                 self.link.linkinv(eta)
             })
             .collect())
+    }
+
+    /// Response, Pearson, and deviance residuals for the training data.
+    pub fn residuals(&self) -> GlmResiduals {
+        let response = self
+            .observed
+            .iter()
+            .zip(self.fitted_values.iter())
+            .map(|(yi, mui)| yi - mui)
+            .collect::<Vec<_>>();
+        let pearson = self
+            .observed
+            .iter()
+            .zip(self.fitted_values.iter())
+            .map(|(yi, mui)| (yi - mui) / (mui * mui * mui).max(1e-24).sqrt())
+            .collect::<Vec<_>>();
+        let deviance = self
+            .observed
+            .iter()
+            .zip(self.fitted_values.iter())
+            .map(|(yi, mui)| {
+                let mu = mui.max(1e-12);
+                let unit_deviance = (yi - mu).powi(2) / (yi.max(1e-12) * mu * mu);
+                (yi - mui).signum() * unit_deviance.sqrt()
+            })
+            .collect::<Vec<_>>();
+
+        GlmResiduals {
+            response,
+            pearson,
+            deviance,
+        }
+    }
+
+    /// Null model deviance against a saturated inverse-Gaussian model.
+    pub fn null_deviance(&self) -> f64 {
+        let mean = self.observed.iter().sum::<f64>() / self.n as f64;
+        inverse_gaussian_deviance(&self.observed, &vec![mean; self.n])
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    pub fn likelihood_ratio_test(&self) -> Result<LikelihoodRatioTest> {
+        likelihood_ratio_test(self.log_likelihood, self.null_log_likelihood, self.k)
     }
 }
 
@@ -1759,8 +1802,7 @@ impl InverseGaussian {
             let variance = (mu_i * mu_i * mu_i).max(1e-24);
             w_final[i] = (safe_slope * safe_slope) / variance;
         }
-        let w_diag = DMatrix::from_diagonal(&DVector::from_column_slice(&w_final));
-        let xtwx = x_mat.transpose() * &w_diag * &x_mat;
+        let xtwx = accumulate_xtwx(&x_mat, &w_final, ncols);
 
         let pearson_chi_squared: f64 = y
             .iter()
@@ -1843,6 +1885,7 @@ impl InverseGaussian {
             n,
             k: ncols - usize::from(self.add_intercept),
             feature_names,
+            observed: y.to_vec(),
             link: self.link,
             iterations,
         })
@@ -2970,5 +3013,47 @@ mod tests {
         let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0]];
         let y = vec![1.0, 0.0, 2.0, 3.0];
         assert!(InverseGaussian::new().fit(&x, &y).is_err());
+    }
+
+    #[test]
+    fn inverse_gaussian_residuals_and_lrt_match_deviance() {
+        let x: Vec<Vec<f64>> = (0..40)
+            .map(|i| {
+                let t = i as f64 / 10.0;
+                vec![t, ((i % 7) as f64) * 0.3]
+            })
+            .collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|row| {
+                let mu = (0.5 + 0.4 * row[0] + 0.3 * row[1]).exp();
+                (mu * 1.05).max(0.05)
+            })
+            .collect();
+        let result = InverseGaussian::new()
+            .with_link(InverseGaussianLink::Log)
+            .fit(&x, &y)
+            .unwrap();
+
+        let residuals = result.residuals();
+        assert_eq!(residuals.response.len(), y.len());
+        assert_eq!(residuals.pearson.len(), y.len());
+        assert_eq!(residuals.deviance.len(), y.len());
+        // Sum of squared deviance residuals must equal the model deviance.
+        let deviance_from_residuals: f64 = residuals.deviance.iter().map(|d| d * d).sum();
+        assert_close(deviance_from_residuals, result.deviance, 1e-8);
+        // Response residual and deviance residual must share a sign.
+        for (r, d) in residuals.response.iter().zip(residuals.deviance.iter()) {
+            assert!(r.signum() == d.signum() || r.abs() < 1e-12);
+        }
+
+        let lrt = result.likelihood_ratio_test().unwrap();
+        assert_close(
+            lrt.statistic,
+            2.0 * (result.log_likelihood - result.null_log_likelihood),
+            1e-10,
+        );
+        assert_eq!(lrt.df, result.k);
+        assert!((0.0..=1.0).contains(&lrt.p_value));
     }
 }
