@@ -785,3 +785,96 @@ def test_noncentral_distributions():
         raise AssertionError("expected a ValueError for df <= 0")
     except ValueError:
         pass
+
+
+def test_autoregressive():
+    y = [math.sin(i * 0.3) + i * 0.05 for i in range(30)]
+    model = inferust.AutoRegressive(2)
+    result = model.fit(y)
+    assert len(result.coefficients) == 2
+    assert _all_finite(result.coefficients)
+    assert result.n == len(y) - 2
+    assert len(result.fitted_values) == result.n
+    assert len(result.residuals) == result.n
+    assert result.sigma2 > 0.0
+
+    forecast = result.forecast(y[-2:], 3)
+    assert len(forecast) == 3
+    assert _all_finite(forecast)
+
+    try:
+        inferust.AutoRegressive(0).fit(y)
+        raise AssertionError("expected a ValueError for lags=0")
+    except ValueError:
+        pass
+
+
+def test_glm_residuals_lrt_classification_and_intervals():
+    x = [
+        [0.2, 1.0], [1.1, 0.9], [1.8, 1.5], [2.4, 1.9], [3.0, 2.5],
+        [3.7, 2.9], [4.1, 3.4], [4.8, 3.8], [5.2, 4.2], [5.9, 4.8],
+        [2.2, 3.6], [4.6, 1.2],
+    ]
+    y_binary = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+
+    logistic = inferust.Logistic().fit(x, y_binary)
+    residuals = logistic.residuals()
+    assert len(residuals.response) == len(y_binary)
+    assert len(residuals.pearson) == len(y_binary)
+    assert len(residuals.deviance) == len(y_binary)
+    assert _all_finite(residuals.response)
+
+    lrt = logistic.likelihood_ratio_test()
+    assert lrt.df == 2
+    assert lrt.statistic >= 0.0
+    assert 0.0 <= lrt.p_value <= 1.0
+
+    cm = logistic.classification_metrics(0.5)
+    assert 0.0 <= cm.accuracy <= 1.0
+    assert 0.0 <= cm.precision <= 1.0
+    assert 0.0 <= cm.recall <= 1.0
+    assert cm.true_positives + cm.false_negatives + cm.true_negatives + cm.false_positives == len(
+        y_binary
+    )
+
+    ame = logistic.average_marginal_effects_summary(0.05)
+    assert len(ame) == 2
+    for effect in ame:
+        assert isinstance(effect.name, str)
+        assert math.isfinite(effect.effect)
+        assert effect.confidence_interval[0] <= effect.confidence_interval[1]
+
+    try:
+        logistic.classification_metrics(1.5)
+        raise AssertionError("expected a ValueError for threshold outside (0, 1)")
+    except ValueError:
+        pass
+
+    x_count = [[1.0], [1.0], [1.5], [1.5], [2.0], [2.0], [2.5], [2.5], [3.0], [3.0]]
+    y_count = [1.0, 2.0, 1.0, 3.0, 2.0, 4.0, 3.0, 5.0, 4.0, 6.0]
+
+    poisson = inferust.Poisson().fit(x_count, y_count)
+    p_residuals = poisson.residuals()
+    assert len(p_residuals.deviance) == len(y_count)
+    p_lrt = poisson.likelihood_ratio_test()
+    assert p_lrt.statistic >= 0.0
+    p_fmi = poisson.fitted_mean_intervals(0.05)
+    assert len(p_fmi) == len(y_count)
+    for interval in p_fmi:
+        assert interval.lower <= interval.mean <= interval.upper
+    p_pmi = poisson.predict_mean_intervals([[1.0], [2.0]], 0.05)
+    assert len(p_pmi) == 2
+
+    gamma = inferust.Gamma().fit(x_count, y_count)
+    g_residuals = gamma.residuals()
+    assert len(g_residuals.deviance) == len(y_count)
+    g_lrt = gamma.likelihood_ratio_test()
+    assert g_lrt.statistic >= 0.0
+    g_fmi = gamma.fitted_mean_intervals(0.05)
+    assert len(g_fmi) == len(y_count)
+
+    ig = inferust.InverseGaussian().fit(x_count, y_count)
+    ig_residuals = ig.residuals()
+    assert len(ig_residuals.deviance) == len(y_count)
+    ig_lrt = ig.likelihood_ratio_test()
+    assert ig_lrt.statistic >= 0.0

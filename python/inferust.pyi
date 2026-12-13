@@ -178,6 +178,42 @@ class Fgls:
     ) -> None: ...
     def fit(self, x: list[list[float]], y: list[float]) -> GlsResult: ...
 
+class GlmResiduals:
+    response: list[float]
+    pearson: list[float]
+    deviance: list[float]
+
+class LikelihoodRatioTest:
+    statistic: float
+    df: int
+    p_value: float
+
+class BinaryClassificationMetrics:
+    threshold: float
+    true_positives: int
+    false_positives: int
+    true_negatives: int
+    false_negatives: int
+    accuracy: float
+    precision: float
+    recall: float
+    f1_score: float
+    log_loss: float
+    brier_score: float
+
+class GlmPredictionInterval:
+    mean: float
+    lower: float
+    upper: float
+
+class LogisticMarginalEffect:
+    name: str
+    effect: float
+    std_error: float
+    z_statistic: float
+    p_value: float
+    confidence_interval: tuple[float, float]
+
 class LogisticResult:
     coefficients: list[float]
     std_errors: list[float]
@@ -191,6 +227,10 @@ class LogisticResult:
     feature_names: list[str]
     def predict_proba(self, x: list[list[float]]) -> list[float]: ...
     def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
+    def residuals(self) -> GlmResiduals: ...
+    def likelihood_ratio_test(self) -> LikelihoodRatioTest: ...
+    def classification_metrics(self, threshold: float) -> BinaryClassificationMetrics: ...
+    def average_marginal_effects_summary(self, alpha: float) -> list[LogisticMarginalEffect]: ...
 
 class Logistic:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -227,6 +267,12 @@ class PoissonResult:
     feature_names: list[str]
     def predict(self, x: list[list[float]]) -> list[float]: ...
     def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
+    def residuals(self) -> GlmResiduals: ...
+    def likelihood_ratio_test(self) -> LikelihoodRatioTest: ...
+    def fitted_mean_intervals(self, alpha: float) -> list[GlmPredictionInterval]: ...
+    def predict_mean_intervals(
+        self, x: list[list[float]], alpha: float
+    ) -> list[GlmPredictionInterval]: ...
 
 class Poisson:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -247,6 +293,12 @@ class GammaResult:
     feature_names: list[str]
     def predict(self, x: list[list[float]]) -> list[float]: ...
     def confidence_intervals(self, alpha: float) -> list[tuple[float, float]]: ...
+    def residuals(self) -> GlmResiduals: ...
+    def likelihood_ratio_test(self) -> LikelihoodRatioTest: ...
+    def fitted_mean_intervals(self, alpha: float) -> list[GlmPredictionInterval]: ...
+    def predict_mean_intervals(
+        self, x: list[list[float]], alpha: float
+    ) -> list[GlmPredictionInterval]: ...
 
 class Gamma:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -266,6 +318,8 @@ class InverseGaussianResult:
     bic: float
     feature_names: list[str]
     def predict(self, x: list[list[float]]) -> list[float]: ...
+    def residuals(self) -> GlmResiduals: ...
+    def likelihood_ratio_test(self) -> LikelihoodRatioTest: ...
 
 class InverseGaussian:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -431,6 +485,19 @@ class Gee:
     def fit(
         self, x: list[list[float]], y: list[float], clusters: list[int]
     ) -> GeeResult: ...
+
+class AutoRegressiveResult:
+    intercept: float
+    coefficients: list[float]
+    fitted_values: list[float]
+    residuals: list[float]
+    sigma2: float
+    n: int
+    def forecast(self, history: list[float], steps: int) -> list[float]: ...
+
+class AutoRegressive:
+    def __init__(self, lags: int) -> None: ...
+    def fit(self, y: list[float]) -> AutoRegressiveResult: ...
 
 class ArimaResult:
     intercept: float

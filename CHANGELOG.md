@@ -2,6 +2,43 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.19.0] - 2026-12-13
+
+### Added
+
+Closes a round of Python-binding gaps found by auditing the Rust crate's
+public API against `python/src/lib.rs`: several result types and one
+whole model had real, tested Rust implementations with zero Python
+exposure.
+
+- **`LogisticResult`/`PoissonResult`/`GammaResult`/`InverseGaussianResult`**:
+  `.residuals()` (response/Pearson/deviance, as `GlmResiduals`) and
+  `.likelihood_ratio_test()` (as `LikelihoodRatioTest`), against the
+  intercept-only null model.
+- **`PoissonResult`/`GammaResult`**: `.fitted_mean_intervals(alpha)` and
+  `.predict_mean_intervals(x, alpha)`, both returning
+  `list[GlmPredictionInterval]` (mean/lower/upper on the response scale).
+- **`LogisticResult.classification_metrics(threshold)`** - accuracy,
+  precision, recall, F1, log loss, and Brier score at a probability
+  threshold, as `BinaryClassificationMetrics`.
+- **`LogisticResult.average_marginal_effects_summary(alpha)`** - delta-method
+  average marginal effects with standard errors, z-statistics, p-values,
+  and Wald CIs, as a list of `LogisticMarginalEffect`.
+- **`AutoRegressive(lags)` / `AutoRegressiveResult`** - a whole model class
+  (AR(p) fit by OLS, with `.forecast(history, steps)`) that existed in the
+  Rust crate but had never been bound to Python at all.
+
+## [0.9.3] - 2026-12-13
+
+### Fixed
+
+- **`InverseGaussianResult`** was missing `.residuals()` and
+  `.likelihood_ratio_test()` - every other GLM family (`Logistic`,
+  `Poisson`, `Gamma`) already had both. Added for parity, verified against
+  the model's own deviance (sum of squared deviance residuals equals
+  `.deviance`) since no statsmodels fixture exists yet for
+  inverse-Gaussian residuals.
+
 ## Python package [0.18.0] - 2026-12-06
 
 ### Added

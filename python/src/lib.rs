@@ -24,12 +24,155 @@ use ::inferust::panel::PanelOls as RsPanelOls;
 use ::inferust::regression::{Ols as RsOls, Wls as RsWls};
 use ::inferust::survival::{CoxPh as RsCoxPh, KaplanMeier as RsKaplanMeier};
 use ::inferust::time_series::{
-    Arima as RsArima, ArimaMethod as RsArimaMethod, Sarima as RsSarima, Sarimax as RsSarimax,
-    Var as RsVar, Varmax as RsVarmax, Vecm as RsVecm,
+    Arima as RsArima, ArimaMethod as RsArimaMethod, AutoRegressive as RsAutoRegressive,
+    Sarima as RsSarima, Sarimax as RsSarimax, Var as RsVar, Varmax as RsVarmax, Vecm as RsVecm,
 };
 
 fn to_py_err<E: std::fmt::Display>(e: E) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+/// Response, Pearson, and deviance residuals for a GLM fit.
+#[pyclass(module = "inferust")]
+struct GlmResiduals {
+    #[pyo3(get)]
+    response: Vec<f64>,
+    #[pyo3(get)]
+    pearson: Vec<f64>,
+    #[pyo3(get)]
+    deviance: Vec<f64>,
+}
+
+fn glm_residuals_from_rust(r: ::inferust::glm::GlmResiduals) -> GlmResiduals {
+    GlmResiduals {
+        response: r.response,
+        pearson: r.pearson,
+        deviance: r.deviance,
+    }
+}
+
+/// Likelihood-ratio test of a GLM against its intercept-only null model.
+#[pyclass(module = "inferust")]
+struct LikelihoodRatioTest {
+    #[pyo3(get)]
+    statistic: f64,
+    #[pyo3(get)]
+    df: usize,
+    #[pyo3(get)]
+    p_value: f64,
+}
+
+fn likelihood_ratio_test_from_rust(
+    r: ::inferust::glm::LikelihoodRatioTest,
+) -> LikelihoodRatioTest {
+    LikelihoodRatioTest {
+        statistic: r.statistic,
+        df: r.df,
+        p_value: r.p_value,
+    }
+}
+
+/// Binary classification metrics computed from fitted probabilities at a threshold.
+#[pyclass(module = "inferust")]
+struct BinaryClassificationMetrics {
+    #[pyo3(get)]
+    threshold: f64,
+    #[pyo3(get)]
+    true_positives: usize,
+    #[pyo3(get)]
+    false_positives: usize,
+    #[pyo3(get)]
+    true_negatives: usize,
+    #[pyo3(get)]
+    false_negatives: usize,
+    #[pyo3(get)]
+    accuracy: f64,
+    #[pyo3(get)]
+    precision: f64,
+    #[pyo3(get)]
+    recall: f64,
+    #[pyo3(get)]
+    f1_score: f64,
+    #[pyo3(get)]
+    log_loss: f64,
+    #[pyo3(get)]
+    brier_score: f64,
+}
+
+fn classification_metrics_from_rust(
+    r: ::inferust::glm::BinaryClassificationMetrics,
+) -> BinaryClassificationMetrics {
+    BinaryClassificationMetrics {
+        threshold: r.threshold,
+        true_positives: r.true_positives,
+        false_positives: r.false_positives,
+        true_negatives: r.true_negatives,
+        false_negatives: r.false_negatives,
+        accuracy: r.accuracy,
+        precision: r.precision,
+        recall: r.recall,
+        f1_score: r.f1_score,
+        log_loss: r.log_loss,
+        brier_score: r.brier_score,
+    }
+}
+
+/// Predicted mean with a Wald confidence interval on the response scale.
+#[pyclass(module = "inferust")]
+struct GlmPredictionInterval {
+    #[pyo3(get)]
+    mean: f64,
+    #[pyo3(get)]
+    lower: f64,
+    #[pyo3(get)]
+    upper: f64,
+}
+
+fn glm_prediction_interval_from_rust(
+    r: ::inferust::glm::PredictionInterval,
+) -> GlmPredictionInterval {
+    GlmPredictionInterval {
+        mean: r.mean,
+        lower: r.lower,
+        upper: r.upper,
+    }
+}
+
+fn glm_prediction_intervals_from_rust(
+    rs: Vec<::inferust::glm::PredictionInterval>,
+) -> Vec<GlmPredictionInterval> {
+    rs.into_iter().map(glm_prediction_interval_from_rust).collect()
+}
+
+/// Average marginal effect of a logistic-regression predictor, with its
+/// delta-method standard error, z-statistic, p-value, and Wald CI.
+#[pyclass(module = "inferust")]
+struct LogisticMarginalEffect {
+    #[pyo3(get)]
+    name: String,
+    #[pyo3(get)]
+    effect: f64,
+    #[pyo3(get)]
+    std_error: f64,
+    #[pyo3(get)]
+    z_statistic: f64,
+    #[pyo3(get)]
+    p_value: f64,
+    #[pyo3(get)]
+    confidence_interval: (f64, f64),
+}
+
+fn logistic_marginal_effect_from_rust(
+    r: ::inferust::glm::LogisticMarginalEffect,
+) -> LogisticMarginalEffect {
+    LogisticMarginalEffect {
+        name: r.name,
+        effect: r.effect,
+        std_error: r.std_error,
+        z_statistic: r.z_statistic,
+        p_value: r.p_value,
+        confidence_interval: r.confidence_interval,
+    }
 }
 
 /// Result of fitting an [`Ols`] model.
@@ -826,6 +969,44 @@ impl LogisticResult {
     fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
         self.inner.confidence_intervals(alpha).map_err(to_py_err)
     }
+
+    /// Response, Pearson, and deviance residuals for the training data.
+    fn residuals(&self) -> GlmResiduals {
+        glm_residuals_from_rust(self.inner.residuals())
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    fn likelihood_ratio_test(&self) -> PyResult<LikelihoodRatioTest> {
+        self.inner
+            .likelihood_ratio_test()
+            .map(likelihood_ratio_test_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Classification metrics (accuracy, precision, recall, F1, log loss,
+    /// Brier score) at a probability threshold.
+    fn classification_metrics(&self, threshold: f64) -> PyResult<BinaryClassificationMetrics> {
+        self.inner
+            .classification_metrics(threshold)
+            .map(classification_metrics_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Delta-method average marginal effects with standard errors and Wald intervals.
+    fn average_marginal_effects_summary(
+        &self,
+        alpha: f64,
+    ) -> PyResult<Vec<LogisticMarginalEffect>> {
+        self.inner
+            .average_marginal_effects_summary(alpha)
+            .map(|effects| {
+                effects
+                    .into_iter()
+                    .map(logistic_marginal_effect_from_rust)
+                    .collect()
+            })
+            .map_err(to_py_err)
+    }
 }
 
 /// Binary logistic regression (GLM with a logit link).
@@ -894,6 +1075,39 @@ impl PoissonResult {
     /// Wald confidence intervals for coefficients at the requested alpha level.
     fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
         self.inner.confidence_intervals(alpha).map_err(to_py_err)
+    }
+
+    /// Response, Pearson, and deviance residuals for the training data.
+    fn residuals(&self) -> GlmResiduals {
+        glm_residuals_from_rust(self.inner.residuals())
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    fn likelihood_ratio_test(&self) -> PyResult<LikelihoodRatioTest> {
+        self.inner
+            .likelihood_ratio_test()
+            .map(likelihood_ratio_test_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Fitted mean confidence intervals for the training rows.
+    fn fitted_mean_intervals(&self, alpha: f64) -> PyResult<Vec<GlmPredictionInterval>> {
+        self.inner
+            .fitted_mean_intervals(alpha)
+            .map(glm_prediction_intervals_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Mean confidence intervals for raw X rows, without the intercept column.
+    fn predict_mean_intervals(
+        &self,
+        x: Vec<Vec<f64>>,
+        alpha: f64,
+    ) -> PyResult<Vec<GlmPredictionInterval>> {
+        self.inner
+            .predict_mean_intervals(&x, alpha)
+            .map(glm_prediction_intervals_from_rust)
+            .map_err(to_py_err)
     }
 }
 
@@ -966,6 +1180,39 @@ impl GammaResult {
     fn confidence_intervals(&self, alpha: f64) -> PyResult<Vec<(f64, f64)>> {
         self.inner.confidence_intervals(alpha).map_err(to_py_err)
     }
+
+    /// Response, Pearson, and deviance residuals for the training data.
+    fn residuals(&self) -> GlmResiduals {
+        glm_residuals_from_rust(self.inner.residuals())
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    fn likelihood_ratio_test(&self) -> PyResult<LikelihoodRatioTest> {
+        self.inner
+            .likelihood_ratio_test()
+            .map(likelihood_ratio_test_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Fitted mean confidence intervals for the training rows.
+    fn fitted_mean_intervals(&self, alpha: f64) -> PyResult<Vec<GlmPredictionInterval>> {
+        self.inner
+            .fitted_mean_intervals(alpha)
+            .map(glm_prediction_intervals_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Mean confidence intervals for raw X rows, without the intercept column.
+    fn predict_mean_intervals(
+        &self,
+        x: Vec<Vec<f64>>,
+        alpha: f64,
+    ) -> PyResult<Vec<GlmPredictionInterval>> {
+        self.inner
+            .predict_mean_intervals(&x, alpha)
+            .map(glm_prediction_intervals_from_rust)
+            .map_err(to_py_err)
+    }
 }
 
 /// Gamma regression (GLM with an inverse-power link by default), for
@@ -1032,6 +1279,19 @@ impl InverseGaussianResult {
     /// Predict the mean response for raw X rows, without the intercept column.
     fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
         self.inner.predict(&x).map_err(to_py_err)
+    }
+
+    /// Response, Pearson, and deviance residuals for the training data.
+    fn residuals(&self) -> GlmResiduals {
+        glm_residuals_from_rust(self.inner.residuals())
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    fn likelihood_ratio_test(&self) -> PyResult<LikelihoodRatioTest> {
+        self.inner
+            .likelihood_ratio_test()
+            .map(likelihood_ratio_test_from_rust)
+            .map_err(to_py_err)
     }
 }
 
@@ -1750,6 +2010,63 @@ impl Gee {
             feature_names: result.feature_names.clone(),
             rho: result.rho,
             cluster_count: result.cluster_count,
+        })
+    }
+}
+
+/// Result of fitting an [`AutoRegressive`] AR(p) model.
+#[pyclass(module = "inferust")]
+struct AutoRegressiveResult {
+    #[pyo3(get)]
+    intercept: f64,
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    residuals: Vec<f64>,
+    #[pyo3(get)]
+    sigma2: f64,
+    #[pyo3(get)]
+    n: usize,
+    inner: ::inferust::time_series::AutoRegressiveResult,
+}
+
+#[pymethods]
+impl AutoRegressiveResult {
+    /// Forecast `steps` observations ahead using the last values from `history`.
+    fn forecast(&self, history: Vec<f64>, steps: usize) -> PyResult<Vec<f64>> {
+        self.inner.forecast(&history, steps).map_err(to_py_err)
+    }
+}
+
+/// AR(p) model fitted by OLS. For a full ARIMA(p, d, q) model use [`Arima`].
+///
+/// >>> import inferust
+/// >>> model = inferust.AutoRegressive(lags=2)
+/// >>> result = model.fit(y)
+#[pyclass(module = "inferust")]
+struct AutoRegressive {
+    lags: usize,
+}
+
+#[pymethods]
+impl AutoRegressive {
+    #[new]
+    fn new(lags: usize) -> Self {
+        AutoRegressive { lags }
+    }
+
+    fn fit(&self, y: Vec<f64>) -> PyResult<AutoRegressiveResult> {
+        let result = RsAutoRegressive::new(self.lags).fit(&y).map_err(to_py_err)?;
+        Ok(AutoRegressiveResult {
+            intercept: result.intercept,
+            coefficients: result.coefficients.clone(),
+            fitted_values: result.fitted_values.clone(),
+            residuals: result.residuals.clone(),
+            sigma2: result.sigma2,
+            n: result.n,
+            inner: result,
         })
     }
 }
@@ -5746,6 +6063,13 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GammaResult>()?;
     m.add_class::<InverseGaussian>()?;
     m.add_class::<InverseGaussianResult>()?;
+    m.add_class::<GlmResiduals>()?;
+    m.add_class::<LikelihoodRatioTest>()?;
+    m.add_class::<BinaryClassificationMetrics>()?;
+    m.add_class::<GlmPredictionInterval>()?;
+    m.add_class::<LogisticMarginalEffect>()?;
+    m.add_class::<AutoRegressive>()?;
+    m.add_class::<AutoRegressiveResult>()?;
     m.add_class::<Probit>()?;
     m.add_class::<ProbitResult>()?;
     m.add_class::<NegativeBinomial>()?;
