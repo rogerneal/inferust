@@ -732,6 +732,12 @@ class VarmaxResult:
     def forecast(
         self, history: list[list[float]], exog_future: list[list[float]]
     ) -> list[list[float]]: ...
+    def forecast_with_ci(
+        self,
+        history: list[list[float]],
+        exog_future: list[list[float]],
+        alpha: float,
+    ) -> list[ForecastResult]: ...
 
 class Varmax:
     def __init__(self, lags: int, ma_lags: int = 0) -> None: ...

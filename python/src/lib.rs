@@ -2996,6 +2996,21 @@ impl VarmaxResult {
             .forecast(&history, &exog_future)
             .map_err(to_py_err)
     }
+
+    /// Forecast with standard errors and `1 - alpha` confidence intervals.
+    /// Returns one [`ForecastResult`] per variable. Only supported for a
+    /// model fit without `.with_ma(q)`; raises on an exact-MLE VARMA fit.
+    fn forecast_with_ci(
+        &self,
+        history: Vec<Vec<f64>>,
+        exog_future: Vec<Vec<f64>>,
+        alpha: f64,
+    ) -> PyResult<Vec<ForecastResult>> {
+        self.inner
+            .forecast_with_ci(&history, &exog_future, alpha)
+            .map(|results| results.into_iter().map(forecast_result_from_rust).collect())
+            .map_err(to_py_err)
+    }
 }
 
 /// VARMAX(p, q) model: vector ARMA with exogenous regressors.

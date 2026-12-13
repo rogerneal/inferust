@@ -81,6 +81,24 @@ def dataset_linear(n: int, k: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
+def dataset_near_singular(n: int, k: int, seed: int, collinearity_eps: float) -> tuple[np.ndarray, np.ndarray]:
+    """Like `dataset_linear`, but column `k-1` is column 0 plus tiny noise,
+    so the design is nearly (not exactly) collinear - a regression test for
+    the condition number, which should blow up as `collinearity_eps` shrinks."""
+    rng = _lcg(seed)
+    x = np.empty((n, k), dtype=np.float64)
+    for i in range(n):
+        for j in range(k):
+            x[i, j] = rng.standard_normal()
+    x[:, k - 1] = x[:, 0] + collinearity_eps * np.array(
+        [rng.standard_normal() for _ in range(n)]
+    )
+    eps = np.array([rng.standard_normal() * 0.5 for _ in range(n)])
+    beta = np.array([(j + 1) / k for j in range(k)])
+    y = 1.0 + x @ beta + eps
+    return x, y
+
+
 def dataset_logit(n: int, k: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     rng = _lcg(seed)
     x = np.empty((n, k), dtype=np.float64)
@@ -251,6 +269,24 @@ def run_ols(n: int, k: int, seed: int) -> dict[str, Any]:
         "resid_studentized_internal": _to_list(inf.resid_studentized_internal),
     }
     return out
+
+
+def run_ols_near_singular(n: int, k: int, seed: int, collinearity_eps: float) -> dict[str, Any]:
+    x, y = dataset_near_singular(n, k, seed, collinearity_eps)
+    xc = sm.add_constant(x, has_constant="add")
+    res = sm.OLS(y, xc).fit()
+    return {
+        "kind": "ols_near_singular",
+        "dataset": {
+            "n": n,
+            "k": k,
+            "seed": seed,
+            "collinearity_eps": collinearity_eps,
+            **_xy_payload(x, y),
+        },
+        "params": _to_list(res.params),
+        "condition_number": float(res.condition_number),
+    }
 
 
 def run_ols_hc(n: int, k: int, seed: int, cov_type: str) -> dict[str, Any]:
@@ -1767,6 +1803,26 @@ def run_forecast_ci(seed: int) -> dict[str, Any]:
     var_res = SmVar(data).fit(2, trend="c")
     point, lower, upper = var_res.forecast_interval(data[-2:], 8, alpha=0.05)
 
+    # VARMAX (no MA) + exog: statsmodels' plain VAR class with `exog` is OLS,
+    # same as inferust's Varmax::new(lags).fit(...) (no .with_ma call), so
+    # this is a tight comparison like the plain VAR case above, not merely
+    # "agrees up to optimizer/estimation differences".
+    vn = 80
+    ve1 = np.array([rng.standard_normal() for _ in range(vn)])
+    ve2 = np.array([rng.standard_normal() for _ in range(vn)])
+    vexog = np.array([[(i % 4) / 4.0] for i in range(vn)], dtype=np.float64)
+    vy1 = np.zeros(vn)
+    vy2 = np.zeros(vn)
+    for t in range(1, vn):
+        vy1[t] = 0.4 * vy1[t - 1] + 0.2 * vy2[t - 1] + 0.5 * vexog[t, 0] + ve1[t]
+        vy2[t] = 0.1 * vy1[t - 1] + 0.3 * vy2[t - 1] - 0.3 * vexog[t, 0] + ve2[t]
+    vdata = np.column_stack([vy1, vy2])
+    varmax_res = SmVar(vdata, exog=vexog).fit(1)
+    v_future_exog = np.array([[(i % 4) / 4.0] for i in range(vn, vn + 6)], dtype=np.float64)
+    v_point, v_lower, v_upper = varmax_res.forecast_interval(
+        vdata[-1:], 6, alpha=0.05, exog_future=v_future_exog
+    )
+
     return {
         "estimator": "SARIMAX.filter/get_forecast + VAR.forecast_interval",
         "dataset": {"y": [float(v) for v in y], "y1": _to_list(y1), "y2": _to_list(y2)},
@@ -1786,6 +1842,15 @@ def run_forecast_ci(seed: int) -> dict[str, Any]:
             "point": _matrix(point),
             "lower": _matrix(lower),
             "upper": _matrix(upper),
+        },
+        "varmax": {
+            "lags": 1,
+            "series": [_to_list(vy1), _to_list(vy2)],
+            "exog": _matrix(vexog),
+            "future_exog": _matrix(v_future_exog),
+            "point": _matrix(v_point),
+            "lower": _matrix(v_lower),
+            "upper": _matrix(v_upper),
         },
     }
 
@@ -2870,6 +2935,11 @@ def main() -> None:
 
     # OLS family
     emit(out, "ols_small", run_ols(n=60, k=3, seed=1))
+    emit(
+        out,
+        "ols_near_singular",
+        run_ols_near_singular(n=200, k=3, seed=1, collinearity_eps=1e-6),
+    )
     emit(out, "ols_medium", run_ols(n=400, k=5, seed=2))
     emit(out, "ols_hc0", run_ols_hc(n=200, k=3, seed=11, cov_type="HC0"))
     emit(out, "ols_hc1", run_ols_hc(n=200, k=3, seed=11, cov_type="HC1"))

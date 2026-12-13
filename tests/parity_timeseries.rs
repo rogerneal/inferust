@@ -362,6 +362,61 @@ fn parity_var_forecast_interval() {
     assert_parity("var_forecast_interval", checks);
 }
 
+/// VARMAX (no MA) + exog forecast intervals against statsmodels' plain `VAR`
+/// class with `exog` - which, like `Varmax::new(lags).fit(...)` (no
+/// `.with_ma`), is fit by per-equation OLS, so this agrees to linear-algebra
+/// precision just like the plain VAR case above.
+#[test]
+fn parity_varmax_forecast_interval() {
+    let fx = load_fixture("forecast_ci");
+    let spec = &fx["varmax"];
+    let series = as_f64_matrix(&spec["series"]);
+    let exog = as_f64_matrix(&spec["exog"]);
+    let lags = spec["lags"].as_u64().expect("lags") as usize;
+
+    let fit = time_series::Varmax::new(lags)
+        .fit(&series, &exog)
+        .expect("VARMAX fit failed");
+
+    let history: Vec<Vec<f64>> = series
+        .iter()
+        .map(|s| s[s.len() - lags..].to_vec())
+        .collect();
+    let future_exog = as_f64_matrix(&spec["future_exog"]);
+    let point = as_f64_matrix(&spec["point"]);
+    let lower = as_f64_matrix(&spec["lower"]);
+    let upper = as_f64_matrix(&spec["upper"]);
+    let forecasts = fit
+        .forecast_with_ci(&history, &future_exog, 0.05)
+        .expect("VARMAX forecast_with_ci failed");
+
+    let mut checks = Vec::new();
+    for (var, fc) in forecasts.iter().enumerate() {
+        let want_mean: Vec<f64> = point.iter().map(|row| row[var]).collect();
+        let want_lower: Vec<f64> = lower.iter().map(|row| row[var]).collect();
+        let want_upper: Vec<f64> = upper.iter().map(|row| row[var]).collect();
+        checks.push(check_vec(
+            &format!("mean[{var}]"),
+            &fc.mean,
+            &want_mean,
+            1e-8,
+        ));
+        checks.push(check_vec(
+            &format!("lower[{var}]"),
+            &fc.lower,
+            &want_lower,
+            1e-8,
+        ));
+        checks.push(check_vec(
+            &format!("upper[{var}]"),
+            &fc.upper,
+            &want_upper,
+            1e-8,
+        ));
+    }
+    assert_parity("varmax_forecast_interval", checks);
+}
+
 // ── SARIMAX / VECM / VARMAX (simplified surfaces) ─────────────────────────────
 
 /// SARIMAX exogenous coefficients from the OLS projection step only.
