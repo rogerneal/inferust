@@ -2,7 +2,8 @@ use nalgebra::{DMatrix, DVector};
 use statrs::distribution::{ContinuousCDF, Normal};
 
 use crate::error::{InferustError, Result};
-use crate::regression::{Ols, Wls};
+use crate::irls::irls_weighted_solve;
+use crate::regression::Ols;
 
 /// Fitted quantile regression result.
 ///
@@ -120,9 +121,23 @@ impl QuantileRegression {
         let mut iterations = 0;
         let mut converged = false;
 
+        // Build the design matrix once: each IRLS iteration only needs the
+        // weighted-least-squares coefficient vector (not the full OLS/WLS
+        // diagnostic suite - std errors, t/p-values, R^2, F-stat, AIC/BIC,
+        // leverage, covariance matrix - that a full `Wls::fit` call computes
+        // on every iteration and that this loop discards except for
+        // `.coefficients`). Solving the weighted normal equations directly
+        // via the crate's shared IRLS helper avoids all of that redundant
+        // work; the full diagnostics are computed once, below, from the
+        // converged coefficients.
+        let loop_design = design_matrix(x, self.add_intercept)?;
+
         for iter in 0..self.max_iter {
             iterations = iter + 1;
-            let fitted = predict_with_intercept(x, &coefficients, self.add_intercept)?;
+            let fitted = (&loop_design * DVector::from_column_slice(&coefficients))
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>();
             let residuals = y
                 .iter()
                 .zip(fitted.iter())
@@ -140,19 +155,13 @@ impl QuantileRegression {
                 })
                 .collect::<Vec<_>>();
 
-            let mut wls = Wls::new()
-                .stable()
-                .with_feature_names(self.feature_names.clone());
-            if !self.add_intercept {
-                wls = wls.no_intercept();
-            }
-            let next = wls.fit(x, y, &weights)?;
+            let next = irls_weighted_solve(&loop_design, &weights, y)?;
             let max_delta = coefficients
                 .iter()
-                .zip(next.coefficients.iter())
+                .zip(next.iter())
                 .map(|(old, new)| (old - new).abs())
                 .fold(0.0, f64::max);
-            coefficients = next.coefficients;
+            coefficients = next.iter().cloned().collect();
             if max_delta < self.tolerance {
                 converged = true;
                 break;

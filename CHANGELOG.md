@@ -2,6 +2,42 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.9.5] - 2026-12-13
+
+### Fixed
+
+Continued the estimator-suite benchmarking pass (same methodology as
+0.9.4) and found two more real bugs, both in iterative inner loops that
+discarded almost everything they computed except a coefficient vector:
+
+- **QuantileRegression (IRLS), ~10x** - every IRLS iteration ran a full
+  `Wls::fit` call: an SVD-based solve plus the entire OLS diagnostic
+  suite (standard errors, t/p-values, R^2, F-statistic, AIC/BIC,
+  leverage/hat values, condition number via eigendecomposition, full
+  covariance matrix) - all unused except `.coefficients`, on every one
+  of the ~124 iterations a typical fit takes. Replaced the inner loop
+  with the crate's shared `irls_weighted_solve` helper (the same weighted
+  normal-equations solve every other IRLS-based estimator here uses),
+  reusing one design matrix built before the loop; the full diagnostics
+  are still computed once, after convergence, exactly as before.
+  `quantile_reg` at n=10,000: ~180ms -> ~17ms. No change to any parity
+  test's expected values (`cargo test --release --test
+  parity_regression_quantile`).
+- **MixedLinearModel (EM + profile REML), ~2.7x** - the EM M-step, the
+  GLS accumulator, the exact REML log-likelihood, and the profile-REML
+  line search over gamma each rebuilt a per-group submatrix
+  (`DMatrix::from_rows` + a `clone_owned` per row) purely to compute
+  `X_i'X_i`, `X_i'1` and `X_i'y` - sums that don't need a submatrix at
+  all. With 500 groups and the profile-REML search alone evaluating its
+  objective roughly 165 times, that's on the order of 10^5 unnecessary
+  matrix allocations. Added a shared `group_moments` helper that
+  accumulates those sums directly from the rows, with no submatrix
+  allocation, and used it at all four call sites. `mixed_lm` at
+  n=10,000: ~207ms -> ~76ms. No change to any parity test's expected
+  values (`cargo test --release --test parity_mixed`).
+
+No Python-facing API change in either fix.
+
 ## [0.9.4] - 2026-12-13
 
 ### Fixed
