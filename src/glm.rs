@@ -3,7 +3,7 @@ use statrs::distribution::{ChiSquared, ContinuousCDF, Normal};
 
 use crate::covariance::{sandwich_from_scores, CovType};
 use crate::error::{InferustError, Result};
-use crate::irls::irls_weighted_solve;
+use crate::irls::{accumulate_xtwx, irls_weighted_solve};
 use crate::post_estimation::validate_prediction_rows;
 
 /// GLM residual vectors using common statsmodels-compatible definitions.
@@ -1376,8 +1376,7 @@ impl Gamma {
             };
             w_final[i] = (safe_slope * safe_slope) / (mu_i * mu_i);
         }
-        let w_diag = DMatrix::from_diagonal(&DVector::from_column_slice(&w_final));
-        let xtwx = x_mat.transpose() * &w_diag * &x_mat;
+        let xtwx = accumulate_xtwx(&x_mat, &w_final, ncols);
 
         let pearson_chi_squared: f64 = y
             .iter()
@@ -1803,8 +1802,7 @@ impl InverseGaussian {
             let variance = (mu_i * mu_i * mu_i).max(1e-24);
             w_final[i] = (safe_slope * safe_slope) / variance;
         }
-        let w_diag = DMatrix::from_diagonal(&DVector::from_column_slice(&w_final));
-        let xtwx = x_mat.transpose() * &w_diag * &x_mat;
+        let xtwx = accumulate_xtwx(&x_mat, &w_final, ncols);
 
         let pearson_chi_squared: f64 = y
             .iter()

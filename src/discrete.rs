@@ -938,13 +938,19 @@ impl OrderedLogit {
             theta[k] = gap.ln();
         }
 
-        // Gradient ascent with Armijo backtracking line search — avoids Hessian singularity
-        // issues early in optimization and guarantees monotone LL improvement.
+        // BHHH (Gauss-Newton) ascent with Armijo backtracking line search.
+        // Plain gradient ascent here needed the full `max_iter` iterations
+        // (and thousands of O(n) backtracking evaluations) without ever
+        // reaching a tight gradient-norm tolerance, since the raw gradient
+        // is not curvature-scaled; using the already-computed BHHH outer-
+        // product Hessian as a Newton direction converges in a handful of
+        // iterations instead, with the same Armijo safeguard for when the
+        // Newton step would overshoot.
         let mut iterations = 0;
         for _iter in 0..self.max_iter {
             iterations += 1;
             let cuts = decode_cutpoints(&theta, km1);
-            let (neg_ll, neg_grad, _) =
+            let (neg_ll, neg_grad, bhhh) =
                 ordinal_ll_grad_hess(&x_mat, &y_idx, &cuts, &theta, n, p, km1);
             let ll = -neg_ll;
             let grad = -neg_grad;
@@ -952,24 +958,27 @@ impl OrderedLogit {
             if grad_sq.sqrt() < self.tolerance {
                 break;
             }
-            // Armijo backtracking: find step t so LL(θ + t·g) ≥ LL(θ) + 0.1·t·‖g‖²
+            let bhhh_reg = &bhhh + 1e-8 * DMatrix::<f64>::identity(total_params, total_params);
+            let direction = bhhh_reg.lu().solve(&grad).unwrap_or_else(|| grad.clone());
+            let directional_derivative = grad.dot(&direction);
+            // Armijo backtracking: find step t so LL(θ + t·d) ≥ LL(θ) + 0.1·t·(g·d)
             let mut step = 1.0_f64;
             for _ in 0..15 {
-                let theta_try = &theta + step * &grad;
+                let theta_try = &theta + step * &direction;
                 let cuts_try = decode_cutpoints(&theta_try, km1);
                 let beta_try: Vec<f64> = (0..p).map(|j| theta_try[km1 + j]).collect();
                 let xb_try = &x_mat * DVector::from_row_slice(&beta_try);
                 let ll_try = ordinal_log_likelihood(&xb_try, &y_idx, &cuts_try, n, km1);
-                if ll_try >= ll + 0.1 * step * grad_sq {
+                if ll_try >= ll + 0.1 * step * directional_derivative {
                     break;
                 }
                 step *= 0.5;
             }
-            let max_d = (step * &grad)
+            let max_d = (step * &direction)
                 .iter()
                 .map(|v: &f64| v.abs())
                 .fold(0.0_f64, f64::max);
-            theta += step * &grad;
+            theta += step * &direction;
             if max_d < self.tolerance {
                 break;
             }
@@ -1151,6 +1160,13 @@ fn ordinal_ll_grad_hess(
     let xb = x_mat * DVector::from_row_slice(&beta);
     let jac = cutpoint_jacobian(theta, km1);
 
+    // Reused per-row scratch buffers: this loop runs every optimizer
+    // iteration (plus line-search trials), so allocating a fresh
+    // `DVector`/`Vec` per observation here used to dominate the cost at
+    // large n.
+    let mut g_i = DVector::zeros(total);
+    let mut dpda = vec![0.0_f64; km1];
+
     for i in 0..n {
         let k = y_idx[i];
         let xb_i = xb[i];
@@ -1179,8 +1195,8 @@ fn ordinal_ll_grad_hess(
             logistic_pdf(cuts[k - 1] - xb_i)
         };
 
-        // Per-observation gradient vector (length = total)
-        let mut g_i = DVector::zeros(total);
+        // Per-observation gradient vector (length = total), reused below.
+        g_i.fill(0.0);
 
         // Slopes: ∂ℓᵢ/∂β_j = (f_{k-1} - f_k)/P * x_{ij}
         let dpdb = (f_km1 - f_k) / prob;
@@ -1189,7 +1205,7 @@ fn ordinal_ll_grad_hess(
         }
 
         // Decoded cutpoints: ∂P/∂α_k = f_k,  ∂P/∂α_{k-1} = -f_{k-1}
-        let mut dpda = vec![0.0_f64; km1];
+        dpda.fill(0.0);
         if k < km1 {
             dpda[k] = f_k / prob;
         }
@@ -1204,9 +1220,17 @@ fn ordinal_ll_grad_hess(
             }
         }
 
-        // Accumulate gradient and BHHH Hessian
+        // Accumulate gradient and BHHH Hessian (rank-1 update in place,
+        // avoiding a fresh total x total allocation on every row).
         grad += &g_i;
-        bhhh += &g_i * g_i.transpose();
+        for a in 0..total {
+            let ga = g_i[a];
+            if ga != 0.0 {
+                for b in 0..total {
+                    bhhh[(a, b)] += ga * g_i[b];
+                }
+            }
+        }
     }
 
     (-ll, -grad, bhhh) // return negated so caller does: theta -= H^{-1}*grad

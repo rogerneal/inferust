@@ -2,6 +2,34 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.9.4] - 2026-12-13
+
+### Fixed
+
+Benchmarked the full estimator suite at n=10,000 (`cargo run --release
+--example bench_all`) looking for outliers against comparable peer
+estimators, and found two real bugs:
+
+- **Gamma/InverseGaussian GLM, ~260x** - their final covariance-matrix
+  computation built a dense n x n diagonal weight matrix
+  (`DMatrix::from_diagonal`) and multiplied it out (`X' * diag(w) * X`),
+  rather than using the crate's own `accumulate_xtwx` helper (the
+  column-major, cache-friendly `X' diag(w) X` accumulation already used
+  by every GLM's IRLS inner loop, and by Logistic/Poisson here too).
+  `gamma_glm` at n=10,000: 635ms -> 2.6ms.
+- **OrderedLogit, ~55x** - the optimizer computed a BHHH (outer-product)
+  Hessian every iteration and then discarded it, taking a plain,
+  curvature-unscaled gradient-ascent step instead. That step is too small
+  to converge: the loop always ran the full `max_iter` (200) iterations
+  plus thousands of O(n) Armijo backtracking evaluations, dominated by
+  `exp()` calls in the logistic CDF/PDF. Switched to a BHHH/Gauss-Newton
+  step (solve `bhhh * direction = grad`, the standard use for an
+  outer-product Hessian approximation), keeping the same Armijo
+  backtracking as a safeguard. `ordered_logit` at n=10,000: 830ms -> 15ms;
+  typically converges in under 20 iterations instead of always hitting
+  200. No change to any parity test's expected values (`cargo test
+  --release` and the statsmodels-fixture parity suite both pass unchanged).
+
 ## Python package [0.19.0] - 2026-12-13
 
 ### Added
