@@ -559,6 +559,15 @@ class GlmmPoisson:
         self, x: list[list[float]], y: list[float], groups: list[int], slope_col: int
     ) -> GlmmSlopeResult: ...
 
+class GlmmGamma:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit_random_intercept(
+        self, x: list[list[float]], y: list[float], groups: list[int]
+    ) -> GlmmResult: ...
+    def fit_random_intercept_slope(
+        self, x: list[list[float]], y: list[float], groups: list[int], slope_col: int
+    ) -> GlmmSlopeResult: ...
+
 class GeeResult:
     coefficients: list[float]
     robust_std_errors: list[float]

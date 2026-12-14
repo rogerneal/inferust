@@ -1302,15 +1302,29 @@ impl ZeroInflatedPoisson {
         inflation_x: &[Vec<f64>],
     ) -> Result<ZeroInflatedPoissonResult> {
         let n = y.len();
-        if x.len() != n || inflation_x.len() != n {
+        if x.len() != n {
             return Err(InferustError::DimensionMismatch {
-                x_rows: x.len().max(inflation_x.len()),
+                x_rows: x.len(),
                 y_len: n,
             });
+        }
+        if inflation_x.len() != n {
+            return Err(InferustError::InvalidInput(format!(
+                "inflation_x has {} rows but y has {n} elements",
+                inflation_x.len()
+            )));
         }
         if y.iter().any(|&v| v < 0.0 || !v.is_finite()) {
             return Err(InferustError::InvalidInput(
                 "ZIP outcomes must be finite non-negative counts".into(),
+            ));
+        }
+        if y.iter().all(|&v| v == 0.0) {
+            return Err(InferustError::InvalidInput(
+                "ZIP requires at least one positive count: with all-zero \
+                 outcomes, the count submodel and the zero-inflation \
+                 probability aren't separately identifiable"
+                    .into(),
             ));
         }
 
@@ -1522,15 +1536,29 @@ impl ZeroInflatedNegativeBinomial {
         inflation_x: &[Vec<f64>],
     ) -> Result<ZeroInflatedNegativeBinomialResult> {
         let n = y.len();
-        if x.len() != n || inflation_x.len() != n {
+        if x.len() != n {
             return Err(InferustError::DimensionMismatch {
-                x_rows: x.len().max(inflation_x.len()),
+                x_rows: x.len(),
                 y_len: n,
             });
+        }
+        if inflation_x.len() != n {
+            return Err(InferustError::InvalidInput(format!(
+                "inflation_x has {} rows but y has {n} elements",
+                inflation_x.len()
+            )));
         }
         if y.iter().any(|&v| v < 0.0 || !v.is_finite()) {
             return Err(InferustError::InvalidInput(
                 "ZINB outcomes must be finite non-negative counts".into(),
+            ));
+        }
+        if y.iter().all(|&v| v == 0.0) {
+            return Err(InferustError::InvalidInput(
+                "ZINB requires at least one positive count: with all-zero \
+                 outcomes, the count submodel and the zero-inflation \
+                 probability aren't separately identifiable"
+                    .into(),
             ));
         }
 
@@ -1935,7 +1963,10 @@ fn logit(p: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{MultinomialLogit, NegativeBinomial, OrderedLogit, Probit, ZeroInflatedPoisson};
+    use super::{
+        MultinomialLogit, NegativeBinomial, OrderedLogit, Probit, ZeroInflatedNegativeBinomial,
+        ZeroInflatedPoisson,
+    };
 
     #[test]
     fn probit_rejects_non_binary_y() {
@@ -2089,5 +2120,36 @@ mod tests {
             .all(|p| *p > 0.0 && *p < 1.0));
         assert!(result.log_likelihood.is_finite());
         assert!(result.count_std_errors.iter().all(|se| se.is_finite()));
+    }
+
+    #[test]
+    fn zip_and_zinb_reject_all_zero_outcomes() {
+        let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0], vec![5.0]];
+        let y = vec![0.0; 5];
+        let zip_err = ZeroInflatedPoisson::new().fit(&x, &y, &x).unwrap_err();
+        assert!(zip_err.to_string().contains("at least one positive count"));
+        let zinb_err = ZeroInflatedNegativeBinomial::new()
+            .fit(&x, &y, &x)
+            .unwrap_err();
+        assert!(zinb_err.to_string().contains("at least one positive count"));
+    }
+
+    #[test]
+    fn zip_and_zinb_report_which_input_mismatches_y() {
+        let x = vec![vec![1.0], vec![2.0], vec![3.0]];
+        let y = vec![0.0, 1.0, 2.0];
+        let short_inflation_x = vec![vec![1.0], vec![2.0]];
+        let zip_err = ZeroInflatedPoisson::new()
+            .fit(&x, &y, &short_inflation_x)
+            .unwrap_err();
+        let msg = zip_err.to_string();
+        assert!(
+            msg.contains("inflation_x") && msg.contains('2') && msg.contains('3'),
+            "expected the error to name inflation_x's actual row count, got: {msg}"
+        );
+        let zinb_err = ZeroInflatedNegativeBinomial::new()
+            .fit(&x, &y, &short_inflation_x)
+            .unwrap_err();
+        assert!(zinb_err.to_string().contains("inflation_x"));
     }
 }

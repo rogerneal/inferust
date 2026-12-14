@@ -186,6 +186,18 @@ def test_glmm():
     assert _all_finite(slope_fit_pois.coefficients)
     assert slope_fit_pois.group_count == 20
 
+    y_positive = [((j + g) % 4) + 0.5 for g in range(20) for j in range(15)]
+    glmm_gamma = inferust.GlmmGamma().fit_random_intercept(x, y_positive, groups)
+    assert _all_finite(glmm_gamma.coefficients)
+    assert glmm_gamma.group_count == 20
+    assert glmm_gamma.variance_random >= 0.0
+
+    slope_fit_gamma = inferust.GlmmGamma().fit_random_intercept_slope(
+        x, y_positive, groups, 0
+    )
+    assert _all_finite(slope_fit_gamma.coefficients)
+    assert slope_fit_gamma.group_count == 20
+
 
 def test_arima_and_var():
     y = [float(i) + (i % 3) * 0.3 for i in range(30)]

@@ -75,6 +75,80 @@ let category_probabilities = ordered.predict_proba(&x);
 let zip = ZeroInflatedPoisson::new().fit(&x, &counts, &inflation_x).unwrap();
 ```
 
+## Zero-inflated negative binomial
+
+For overdispersed count data with excess zeros that `ZeroInflatedPoisson`
+underfits (claims counts, hospital visits, defect counts):
+
+```rust
+use inferust::discrete::ZeroInflatedNegativeBinomial;
+
+let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0], vec![5.0], vec![6.0]];
+let visits = vec![0.0, 3.0, 0.0, 7.0, 2.0, 0.0];
+
+// Same predictors drive both the "always zero" and count submodels here;
+// in practice the two `x` matrices can differ.
+let zinb = ZeroInflatedNegativeBinomial::new()
+    .fit(&x, &visits, &x)
+    .unwrap();
+
+let predicted_counts = zinb.predict(&x);
+```
+
+## Tweedie regression
+
+Tweedie's compound Poisson-Gamma distribution models a response that is
+exactly zero with positive probability and continuously distributed above
+zero — the classic case is insurance claim severity, where most policies
+have zero claims and the rest have a right-skewed positive loss amount.
+`var_power` (strictly between 1 and 2) controls the mean-variance
+relationship; `1.5` is a common default:
+
+```rust
+use inferust::glm::Tweedie;
+
+let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0], vec![5.0], vec![6.0]];
+let claim_amounts = vec![0.0, 120.5, 0.0, 340.2, 85.0, 0.0];
+
+let tweedie = Tweedie::new()
+    .with_var_power(1.5)
+    .fit(&x, &claim_amounts)
+    .unwrap();
+
+tweedie.print_summary();
+```
+
+## Generalized linear mixed models (GLMM)
+
+A GLMM adds a random intercept (and optionally a random slope) per group to
+a GLM, for repeated/clustered binary or count outcomes — statsmodels has no
+GLMM at all, so this is a capability beyond what `statsmodels.MixedLM`
+(Gaussian-only) covers. `GlmmBinomial`, `GlmmPoisson`, and `GlmmGamma` share
+the same shape, fit via penalized quasi-likelihood (PQL):
+
+```rust
+use inferust::mixed::GlmmBinomial;
+
+// Four groups (e.g. patients), two visits each, one predictor (e.g. dose).
+let x = vec![
+    vec![0.0], vec![1.0], vec![0.0], vec![1.0],
+    vec![0.0], vec![1.0], vec![0.0], vec![1.0],
+];
+let outcome = vec![0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0];
+let groups = vec![0, 0, 1, 1, 2, 2, 3, 3];
+
+let glmm = GlmmBinomial::new()
+    .fit_random_intercept(&x, &outcome, &groups)
+    .unwrap();
+
+println!("fixed effects: {:?}", glmm.coefficients);
+println!("random-intercept variance: {}", glmm.variance_random);
+```
+
+A random slope on a specific predictor column is available via
+`fit_random_intercept_slope(&x, &y, &groups, slope_col)` on any of the three
+`Glmm*` types.
+
 ## Panel fixed and random effects
 
 ```rust
