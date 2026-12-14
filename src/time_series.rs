@@ -3530,6 +3530,11 @@ pub struct VarmaxResult {
     pub aic: f64,
     /// Joint BIC.
     pub bic: f64,
+    /// Filtered Kalman state covariance `cov_{n|n}` (state dim × state dim)
+    /// at the exact-MLE path's last observation; empty for the plain
+    /// (no-MA) OLS-fit path. Used internally to seed the forecast-error-
+    /// variance recursion in `forecast_with_ci` when `ma_lags > 0`.
+    filtered_state_cov: Vec<Vec<f64>>,
 }
 
 impl Varmax {
@@ -3647,6 +3652,7 @@ impl Varmax {
             log_likelihood: total_ll,
             aic,
             bic,
+            filtered_state_cov: Vec::new(),
         })
     }
 }
@@ -3756,6 +3762,10 @@ fn varma_stationary_cov(t_mat: &DMatrix<f64>, rr: &DMatrix<f64>, m: usize) -> DM
 struct VarmaFiltered {
     log_likelihood: f64,
     forecast_errors: Vec<DVector<f64>>,
+    /// Filtered state covariance `cov_{n|n}` after the last observation,
+    /// used to seed the forecast-error-variance recursion in
+    /// `VarmaxResult::forecast_with_ci`'s exact-MLE path.
+    final_state_cov: DMatrix<f64>,
 }
 
 /// Multivariate Kalman filter over the VARMA(p,q) state space. Mirrors
@@ -3832,6 +3842,7 @@ fn varma_kalman_filter(
     Ok(VarmaFiltered {
         log_likelihood,
         forecast_errors,
+        final_state_cov: cov,
     })
 }
 
@@ -4085,6 +4096,9 @@ fn fit_varmax_exact_mle(
 
     let nparam = chosen.len() as f64;
     let ll = filtered.log_likelihood;
+    let filtered_state_cov: Vec<Vec<f64>> = (0..m)
+        .map(|i| (0..m).map(|j| filtered.final_state_cov[(i, j)]).collect())
+        .collect();
     Ok(VarmaxResult {
         coefficients,
         ma_coefficients,
@@ -4098,7 +4112,29 @@ fn fit_varmax_exact_mle(
         log_likelihood: ll,
         aic: -2.0 * ll + 2.0 * nparam,
         bic: -2.0 * ll + nparam * (t as f64).ln(),
+        filtered_state_cov,
     })
+}
+
+/// Recovers the per-lag AR coefficient matrices from `VarmaxResult`'s flat
+/// per-equation rows (`[intercept, y1_{t-1}, ..., x1_t, ...]`), for use in
+/// rebuilding the VARMA state space in `forecast_with_ci`.
+fn ar_matrices_from_flat_coefficients(
+    coefficients: &[Vec<f64>],
+    k: usize,
+    lags: usize,
+) -> Vec<DMatrix<f64>> {
+    let mut ar: Vec<DMatrix<f64>> = (0..lags).map(|_| DMatrix::zeros(k, k)).collect();
+    for (eq, coefs) in coefficients.iter().enumerate() {
+        let mut idx = 1; // skip the intercept
+        for a_lag in ar.iter_mut() {
+            for var in 0..k {
+                a_lag[(eq, var)] = coefs[idx];
+                idx += 1;
+            }
+        }
+    }
+    ar
 }
 
 impl VarmaxResult {
@@ -4166,58 +4202,79 @@ impl VarmaxResult {
     }
 
     /// Forecast each variable with standard errors and `1 - alpha`
-    /// confidence intervals, for the plain (no-MA) OLS-fit path only.
+    /// confidence intervals.
     ///
-    /// Uses the same Ψ-weight / companion-matrix-power approach as
-    /// [`VarResult::forecast_with_ci`], generalized to ignore the exogenous
-    /// columns (future exogenous values are treated as deterministic, not
-    /// contributing to forecast variance, matching how other `inferust`
-    /// forecast intervals with known future regressors are computed).
+    /// For the plain (no-MA) OLS-fit path, uses the same Ψ-weight /
+    /// companion-matrix-power approach as [`VarResult::forecast_with_ci`],
+    /// generalized to ignore the exogenous columns (future exogenous values
+    /// are treated as deterministic, not contributing to forecast variance,
+    /// matching how other `inferust` forecast intervals with known future
+    /// regressors are computed).
     ///
-    /// Returns an error for a model fit with `.with_ma(q)` (`ma_lags > 0`):
-    /// its exact-MLE Kalman filter has its own forecast-variance recursion
-    /// that this companion-matrix approach does not reproduce, and no
-    /// binding exists yet to expose it.
+    /// For a model fit with `.with_ma(q)` (`ma_lags > 0`), uses the standard
+    /// Kalman forecast-error-variance recursion over the same state space
+    /// the exact-MLE fit filtered through: `cov_{n+h|n} = T·cov_{n+h-1|n}·T'
+    /// + R·Σ·R'`, seeded from the filtered state covariance `cov_{n|n}` at
+    /// the last observation, with the per-variable forecast variance read
+    /// off `Z·cov_{n+h|n}·Z'`.
     pub fn forecast_with_ci(
         &self,
         history: &[Vec<f64>],
         exog_future: &[Vec<f64>],
         alpha: f64,
     ) -> Result<Vec<ForecastResult>> {
-        if self.ma_lags > 0 {
-            return Err(InferustError::InvalidInput(
-                "forecast_with_ci is not yet supported for VARMAX models fit with .with_ma(q); \
-                 only the plain (no-MA) OLS-fit path is supported"
-                    .into(),
-            ));
-        }
         let means = self.forecast(history, exog_future)?;
         let k = self.k;
         let steps = exog_future.len();
-        let df = (self.n as f64 - (k * self.lags + self.k_x + 1) as f64).max(1.0);
-        let mut sigma_u = DMatrix::zeros(k, k);
-        for i in 0..k {
-            for j in 0..k {
-                sigma_u[(i, j)] = (0..self.residuals[i].len())
-                    .map(|t| self.residuals[i][t] * self.residuals[j][t])
-                    .sum::<f64>()
-                    / df;
-            }
-        }
-        let companion = companion_matrix_from_ar_coefficients(&self.coefficients, k, self.lags);
-        let dim = companion.nrows();
 
-        let mut a_power = DMatrix::<f64>::identity(dim, dim);
-        let mut mse = DMatrix::<f64>::zeros(k, k);
-        let mut se_per_var: Vec<Vec<f64>> = vec![Vec::with_capacity(steps); k];
-        for _h in 0..steps {
-            let psi_i = a_power.view((0, 0), (k, k)).into_owned();
-            mse += &psi_i * &sigma_u * psi_i.transpose();
-            for (var, se_vec) in se_per_var.iter_mut().enumerate() {
-                se_vec.push(mse[(var, var)].max(0.0).sqrt());
+        let se_per_var: Vec<Vec<f64>> = if self.ma_lags > 0 {
+            let ar = ar_matrices_from_flat_coefficients(&self.coefficients, k, self.lags);
+            let ma: Vec<DMatrix<f64>> = self
+                .ma_coefficients
+                .iter()
+                .map(|mm| DMatrix::from_fn(k, k, |i, j| mm[i][j]))
+                .collect();
+            let (t_mat, z, selection, m) = varma_state_space(k, &ar, &ma);
+            let sigma_mat = DMatrix::from_fn(k, k, |i, j| self.sigma[i][j]);
+            let rr = &selection * &sigma_mat * selection.transpose();
+            let mut cov = DMatrix::from_fn(m, m, |i, j| self.filtered_state_cov[i][j]);
+
+            let mut se_per_var: Vec<Vec<f64>> = vec![Vec::with_capacity(steps); k];
+            for _h in 0..steps {
+                cov = &t_mat * &cov * t_mat.transpose() + &rr;
+                let fcov = &z * &cov * z.transpose();
+                for (var, se_vec) in se_per_var.iter_mut().enumerate() {
+                    se_vec.push(fcov[(var, var)].max(0.0).sqrt());
+                }
             }
-            a_power = &a_power * &companion;
-        }
+            se_per_var
+        } else {
+            let df = (self.n as f64 - (k * self.lags + self.k_x + 1) as f64).max(1.0);
+            let mut sigma_u = DMatrix::zeros(k, k);
+            for i in 0..k {
+                for j in 0..k {
+                    sigma_u[(i, j)] = (0..self.residuals[i].len())
+                        .map(|t| self.residuals[i][t] * self.residuals[j][t])
+                        .sum::<f64>()
+                        / df;
+                }
+            }
+            let companion = companion_matrix_from_ar_coefficients(&self.coefficients, k, self.lags);
+            let dim = companion.nrows();
+
+            let mut a_power = DMatrix::<f64>::identity(dim, dim);
+            let mut mse = DMatrix::<f64>::zeros(k, k);
+            let mut se_per_var: Vec<Vec<f64>> = vec![Vec::with_capacity(steps); k];
+            for _h in 0..steps {
+                let psi_i = a_power.view((0, 0), (k, k)).into_owned();
+                mse += &psi_i * &sigma_u * psi_i.transpose();
+                for (var, se_vec) in se_per_var.iter_mut().enumerate() {
+                    se_vec.push(mse[(var, var)].max(0.0).sqrt());
+                }
+                a_power = &a_power * &companion;
+            }
+            se_per_var
+        };
 
         let mut out = Vec::with_capacity(k);
         for (var, mean) in means.into_iter().enumerate() {
@@ -4683,7 +4740,7 @@ mod vecm_varmax_tests {
     }
 
     #[test]
-    fn varmax_forecast_with_ci_rejects_ma_model() {
+    fn varmax_forecast_with_ci_ma_model_matches_forecast_mean() {
         let y1: Vec<f64> = (0..40).map(|i| (i as f64 * 0.2).sin()).collect();
         let y2: Vec<f64> = (0..40).map(|i| (i as f64 * 0.3).cos()).collect();
         let x: Vec<Vec<f64>> = (0..40).map(|i| vec![(i % 4) as f64]).collect();
@@ -4692,7 +4749,24 @@ mod vecm_varmax_tests {
             .fit(&[y1.clone(), y2.clone()], &x)
             .unwrap();
         let history = vec![y1[y1.len() - 1..].to_vec(), y2[y2.len() - 1..].to_vec()];
-        let future_exog: Vec<Vec<f64>> = vec![vec![0.0]];
-        assert!(res.forecast_with_ci(&history, &future_exog, 0.05).is_err());
+        let future_exog: Vec<Vec<f64>> = (0..5).map(|i| vec![(i % 4) as f64]).collect();
+
+        let mean_only = res.forecast(&history, &future_exog).unwrap();
+        let with_ci = res.forecast_with_ci(&history, &future_exog, 0.05).unwrap();
+        assert_eq!(with_ci.len(), 2);
+        for (var, fc) in with_ci.iter().enumerate() {
+            assert_eq!(fc.mean, mean_only[var]);
+            // Standard errors should strictly widen with horizon and be positive.
+            for i in 1..fc.se.len() {
+                assert!(
+                    fc.se[i] >= fc.se[i - 1],
+                    "se should not shrink with horizon"
+                );
+            }
+            assert!(fc.se.iter().all(|&s| s > 0.0));
+            for (lo, hi) in fc.lower.iter().zip(fc.upper.iter()) {
+                assert!(lo < hi);
+            }
+        }
     }
 }

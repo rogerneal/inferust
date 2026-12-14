@@ -642,3 +642,65 @@ fn parity_varmax_exact_mle() {
 
     assert_parity("varmax_exact_mle", checks);
 }
+
+/// VARMA(1,1)+exog forecast means/intervals, pinned against statsmodels'
+/// `VARMAXResults.get_forecast`. Same DGP/fit as `parity_varmax_exact_mle`
+/// (fitted parameters already agree to ~1e-3 there); this additionally pins
+/// the Kalman forecast-error-variance recursion used by
+/// `VarmaxResult::forecast_with_ci`'s `.with_ma(q)` path.
+#[test]
+fn parity_varmax_exact_mle_forecast_ci() {
+    let fx = load_fixture("varmax_exact_mle_forecast_ci");
+    let series = as_f64_matrix(&fx["dataset"]["series"]);
+    let exog = as_f64_matrix(&fx["dataset"]["exog"]);
+    let lags = fx["dataset"]["lags"].as_u64().expect("lags") as usize;
+    let ma_lags = fx["dataset"]["ma_lags"].as_u64().expect("ma_lags") as usize;
+
+    let res = time_series::Varmax::new(lags)
+        .with_ma(ma_lags)
+        .fit(&series, &exog)
+        .expect("VARMAX exact MLE fit failed");
+
+    let history: Vec<Vec<f64>> = series
+        .iter()
+        .map(|s| s[s.len() - lags..].to_vec())
+        .collect();
+    let future_exog = as_f64_matrix(&fx["future_exog"]);
+    let point = as_f64_matrix(&fx["point"]);
+    let lower = as_f64_matrix(&fx["lower"]);
+    let upper = as_f64_matrix(&fx["upper"]);
+    let forecasts = res
+        .forecast_with_ci(&history, &future_exog, 0.05)
+        .expect("VARMAX exact-MLE forecast_with_ci failed");
+
+    let mut checks = Vec::new();
+    for (var, fc) in forecasts.iter().enumerate() {
+        let want_mean: Vec<f64> = point.iter().map(|row| row[var]).collect();
+        let want_lower: Vec<f64> = lower.iter().map(|row| row[var]).collect();
+        let want_upper: Vec<f64> = upper.iter().map(|row| row[var]).collect();
+        // Same 1e-3 tolerance as the coefficient-level checks above: despite
+        // the two implementations fitting via independent optimizer runs
+        // (not shared parameters), the forecast-error-variance recursion
+        // still agrees this tightly, confirming it's correct rather than
+        // merely plausible.
+        checks.push(check_vec(
+            &format!("mean[{var}]"),
+            &fc.mean,
+            &want_mean,
+            1e-3,
+        ));
+        checks.push(check_vec(
+            &format!("lower[{var}]"),
+            &fc.lower,
+            &want_lower,
+            1e-3,
+        ));
+        checks.push(check_vec(
+            &format!("upper[{var}]"),
+            &fc.upper,
+            &want_upper,
+            1e-3,
+        ));
+    }
+    assert_parity("varmax_exact_mle_forecast_ci", checks);
+}
