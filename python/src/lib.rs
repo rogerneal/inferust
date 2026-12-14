@@ -9,6 +9,7 @@ use ::inferust::data::DataFrame as RsDataFrame;
 use ::inferust::discrete::{
     MultinomialLogit as RsMultinomialLogit, NegativeBinomial as RsNegativeBinomial,
     OrderedLogit as RsOrderedLogit, Probit as RsProbit,
+    ZeroInflatedNegativeBinomial as RsZeroInflatedNegativeBinomial,
     ZeroInflatedPoisson as RsZeroInflatedPoisson,
 };
 use ::inferust::gee::{
@@ -1778,6 +1779,93 @@ impl ZeroInflatedPoisson {
     }
 }
 
+/// Result of fitting a [`ZeroInflatedNegativeBinomial`] model.
+#[pyclass(module = "inferust")]
+struct ZeroInflatedNegativeBinomialResult {
+    #[pyo3(get)]
+    count_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    count_std_errors: Vec<f64>,
+    #[pyo3(get)]
+    inflation_coefficients: Vec<f64>,
+    #[pyo3(get)]
+    inflation_std_errors: Vec<f64>,
+    #[pyo3(get)]
+    alpha: f64,
+    #[pyo3(get)]
+    fitted_means: Vec<f64>,
+    #[pyo3(get)]
+    zero_probabilities: Vec<f64>,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+}
+
+/// Zero-inflated negative binomial model (EM algorithm) for overdispersed
+/// count data with excess zeros.
+///
+/// Closes the gap against statsmodels' `ZeroInflatedNegativeBinomialP`:
+/// `ZeroInflatedPoisson` alone cannot absorb overdispersion in the
+/// non-structural-zero population, which real count data often has.
+///
+/// Takes two design matrices: `x` for the NB2 count model, and
+/// `inflation_x` for the logistic "structural zero" model.
+///
+/// >>> import inferust
+/// >>> model = inferust.ZeroInflatedNegativeBinomial()
+/// >>> result = model.fit(x, y, inflation_x)
+#[pyclass(module = "inferust")]
+struct ZeroInflatedNegativeBinomial {
+    feature_names: Option<Vec<String>>,
+    inflation_feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl ZeroInflatedNegativeBinomial {
+    #[new]
+    #[pyo3(signature = (feature_names=None, inflation_feature_names=None))]
+    fn new(
+        feature_names: Option<Vec<String>>,
+        inflation_feature_names: Option<Vec<String>>,
+    ) -> Self {
+        ZeroInflatedNegativeBinomial {
+            feature_names,
+            inflation_feature_names,
+        }
+    }
+
+    fn fit(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        inflation_x: Vec<Vec<f64>>,
+    ) -> PyResult<ZeroInflatedNegativeBinomialResult> {
+        let mut model = RsZeroInflatedNegativeBinomial::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        if let Some(names) = &self.inflation_feature_names {
+            model = model.with_inflation_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y, &inflation_x).map_err(to_py_err)?;
+        Ok(ZeroInflatedNegativeBinomialResult {
+            count_coefficients: result.count_coefficients.clone(),
+            count_std_errors: result.count_std_errors.clone(),
+            inflation_coefficients: result.inflation_coefficients.clone(),
+            inflation_std_errors: result.inflation_std_errors.clone(),
+            alpha: result.alpha,
+            fitted_means: result.fitted_means.clone(),
+            zero_probabilities: result.zero_probabilities.clone(),
+            log_likelihood: result.log_likelihood,
+            aic: result.aic,
+            bic: result.bic,
+        })
+    }
+}
+
 /// A single step of a Kaplan-Meier survival curve.
 #[derive(Clone)]
 #[pyclass(module = "inferust")]
@@ -2087,6 +2175,53 @@ fn glmm_result_from_rust(result: ::inferust::mixed::GlmmResult) -> GlmmResult {
     }
 }
 
+/// Result of a [`GlmmBinomial::fit_random_intercept_slope`] or
+/// [`GlmmPoisson::fit_random_intercept_slope`] fit.
+#[pyclass(module = "inferust")]
+struct GlmmSlopeResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    z_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    random_intercepts: std::collections::BTreeMap<usize, f64>,
+    #[pyo3(get)]
+    random_slopes: std::collections::BTreeMap<usize, f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    variance_random: f64,
+    #[pyo3(get)]
+    variance_slope: f64,
+    #[pyo3(get)]
+    group_count: usize,
+    #[pyo3(get)]
+    iterations: usize,
+}
+
+fn glmm_slope_result_from_rust(result: ::inferust::mixed::GlmmSlopeResult) -> GlmmSlopeResult {
+    GlmmSlopeResult {
+        coefficients: result.coefficients,
+        std_errors: result.std_errors,
+        z_statistics: result.z_statistics,
+        p_values: result.p_values,
+        feature_names: result.feature_names,
+        random_intercepts: result.random_intercepts,
+        random_slopes: result.random_slopes,
+        fitted_values: result.fitted_values,
+        variance_random: result.variance_random,
+        variance_slope: result.variance_slope,
+        group_count: result.group_count,
+        iterations: result.iterations,
+    }
+}
+
 /// Binomial (logistic) GLMM with a random intercept, fit by penalized
 /// quasi-likelihood (PQL). Closes a gap neither `statsmodels` (no GLMM) nor
 /// most Rust crates other than `glmm` cover.
@@ -2125,6 +2260,26 @@ impl GlmmBinomial {
             .map_err(to_py_err)?;
         Ok(glmm_result_from_rust(result))
     }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column, closing the gap against the `glmm` Rust
+    /// crate's random-slope support.
+    fn fit_random_intercept_slope(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+        slope_col: usize,
+    ) -> PyResult<GlmmSlopeResult> {
+        let mut model = RsGlmmBinomial::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept_slope(&x, &y, &groups, slope_col)
+            .map_err(to_py_err)?;
+        Ok(glmm_slope_result_from_rust(result))
+    }
 }
 
 /// Poisson GLMM with a random intercept, fit by the same PQL scheme as
@@ -2160,6 +2315,25 @@ impl GlmmPoisson {
             .fit_random_intercept(&x, &y, &groups)
             .map_err(to_py_err)?;
         Ok(glmm_result_from_rust(result))
+    }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column. See [`GlmmBinomial::fit_random_intercept_slope`].
+    fn fit_random_intercept_slope(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+        slope_col: usize,
+    ) -> PyResult<GlmmSlopeResult> {
+        let mut model = RsGlmmPoisson::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept_slope(&x, &y, &groups, slope_col)
+            .map_err(to_py_err)?;
+        Ok(glmm_slope_result_from_rust(result))
     }
 }
 
@@ -3053,6 +3227,177 @@ fn glm_result_to_py(py: Python<'_>, result: RsGlmResult) -> PyResult<PyObject> {
     }
 }
 
+/// Prediction from a [`OlsFormulaFit`], [`LogisticFormulaFit`], or
+/// [`GlmFormulaFit`]: a conditional mean, and (when the model supplies one)
+/// its standard error and interval bounds.
+#[pyclass(module = "inferust")]
+struct Prediction {
+    #[pyo3(get)]
+    mean: Vec<f64>,
+    #[pyo3(get)]
+    se: Option<Vec<f64>>,
+    #[pyo3(get)]
+    lower: Option<Vec<f64>>,
+    #[pyo3(get)]
+    upper: Option<Vec<f64>>,
+}
+
+fn prediction_from_rust(p: ::inferust::post_estimation::Prediction) -> Prediction {
+    Prediction {
+        mean: p.mean,
+        se: p.se,
+        lower: p.lower,
+        upper: p.upper,
+    }
+}
+
+/// An OLS fit that remembers the formula's categorical schema (`C()` level
+/// order), returned by [`DataFrame::fit_ols`]. Unlike `DataFrame.ols()`,
+/// `.predict()` here accepts a fresh `DataFrame` of predictor-only rows —
+/// including raw string categorical columns — and encodes them exactly as
+/// the training data was encoded.
+#[pyclass(module = "inferust")]
+struct OlsFormulaFit {
+    inner: ::inferust::data::FormulaFit<::inferust::regression::OlsResult>,
+}
+
+#[pymethods]
+impl OlsFormulaFit {
+    #[getter]
+    fn result(&self) -> OlsResult {
+        ols_result_from_rust(self.inner.result.clone())
+    }
+
+    fn predict(&self, frame: &DataFrame) -> PyResult<Prediction> {
+        self.inner
+            .predict(&frame.inner)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn predict_interval(&self, frame: &DataFrame, alpha: f64) -> PyResult<Prediction> {
+        self.inner
+            .predict_interval(&frame.inner, alpha)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+/// A logistic-regression fit that remembers the formula's categorical
+/// schema. See [`OlsFormulaFit`].
+#[pyclass(module = "inferust")]
+struct LogisticFormulaFit {
+    inner: ::inferust::data::FormulaFit<::inferust::glm::LogisticResult>,
+}
+
+#[pymethods]
+impl LogisticFormulaFit {
+    #[getter]
+    fn result(&self) -> LogisticResult {
+        logistic_result_from_rust(self.inner.result.clone())
+    }
+
+    fn predict(&self, frame: &DataFrame) -> PyResult<Prediction> {
+        self.inner
+            .predict(&frame.inner)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn predict_interval(&self, frame: &DataFrame, alpha: f64) -> PyResult<Prediction> {
+        self.inner
+            .predict_interval(&frame.inner, alpha)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+/// A probit-regression fit that remembers the formula's categorical
+/// schema. See [`OlsFormulaFit`].
+#[pyclass(module = "inferust")]
+struct ProbitFormulaFit {
+    inner: ::inferust::data::FormulaFit<::inferust::discrete::ProbitResult>,
+}
+
+#[pymethods]
+impl ProbitFormulaFit {
+    #[getter]
+    fn result(&self) -> ProbitResult {
+        probit_result_from_rust(self.inner.result.clone())
+    }
+
+    fn predict(&self, frame: &DataFrame) -> PyResult<Prediction> {
+        self.inner
+            .predict(&frame.inner)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn predict_interval(&self, frame: &DataFrame, alpha: f64) -> PyResult<Prediction> {
+        self.inner
+            .predict_interval(&frame.inner, alpha)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+/// An NB2 negative-binomial-regression fit that remembers the formula's
+/// categorical schema. See [`OlsFormulaFit`].
+#[pyclass(module = "inferust")]
+struct NegativeBinomialFormulaFit {
+    inner: ::inferust::data::FormulaFit<::inferust::discrete::NegativeBinomialResult>,
+}
+
+#[pymethods]
+impl NegativeBinomialFormulaFit {
+    #[getter]
+    fn result(&self) -> NegativeBinomialResult {
+        negative_binomial_result_from_rust(self.inner.result.clone())
+    }
+
+    fn predict(&self, frame: &DataFrame) -> PyResult<Prediction> {
+        self.inner
+            .predict(&frame.inner)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn predict_interval(&self, frame: &DataFrame, alpha: f64) -> PyResult<Prediction> {
+        self.inner
+            .predict_interval(&frame.inner, alpha)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+/// A GLM fit that remembers the formula's categorical schema. See
+/// [`OlsFormulaFit`]; `result` is whichever family-specific result type
+/// `DataFrame.glm()` would have returned (e.g. `GammaResult` for
+/// `family="gamma"`).
+#[pyclass(module = "inferust")]
+struct GlmFormulaFit {
+    #[pyo3(get)]
+    result: PyObject,
+    inner: ::inferust::data::FormulaFit<RsGlmResult>,
+}
+
+#[pymethods]
+impl GlmFormulaFit {
+    fn predict(&self, frame: &DataFrame) -> PyResult<Prediction> {
+        self.inner
+            .predict(&frame.inner)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+
+    fn predict_interval(&self, frame: &DataFrame, alpha: f64) -> PyResult<Prediction> {
+        self.inner
+            .predict_interval(&frame.inner, alpha)
+            .map(prediction_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
 /// Minimal named-column data frame for R-style formula fitting.
 ///
 /// Formula syntax: `"y ~ x1 + x2"` (main effects), `"y ~ x1 + x2 - 1"` (no
@@ -3096,6 +3441,61 @@ impl DataFrame {
     fn ols(&self, formula: &str) -> PyResult<OlsResult> {
         let result = self.inner.ols(formula).map_err(to_py_err)?;
         Ok(ols_result_from_rust(result))
+    }
+
+    /// Fit OLS and retain the formula's categorical schema, so `.predict()`
+    /// on new rows encodes them exactly as training data was encoded (same
+    /// `C()` level order), rather than requiring the caller to one-hot
+    /// encode new data by hand.
+    fn fit_ols(&self, formula: &str) -> PyResult<OlsFormulaFit> {
+        let fit = self.inner.fit_ols(formula).map_err(to_py_err)?;
+        Ok(OlsFormulaFit { inner: fit })
+    }
+
+    /// Fit binary logistic regression and retain the formula's categorical
+    /// schema for safe out-of-sample `.predict()`. See [`DataFrame::fit_ols`].
+    fn fit_logistic(&self, formula: &str) -> PyResult<LogisticFormulaFit> {
+        let fit = self.inner.fit_logistic(formula).map_err(to_py_err)?;
+        Ok(LogisticFormulaFit { inner: fit })
+    }
+
+    /// Fit binary probit regression and retain the formula's categorical
+    /// schema for safe out-of-sample `.predict()`. See [`DataFrame::fit_ols`].
+    fn fit_probit(&self, formula: &str) -> PyResult<ProbitFormulaFit> {
+        let fit = self.inner.fit_probit(formula).map_err(to_py_err)?;
+        Ok(ProbitFormulaFit { inner: fit })
+    }
+
+    /// Fit NB2 negative binomial regression and retain the formula's
+    /// categorical schema for safe out-of-sample `.predict()`. See
+    /// [`DataFrame::fit_ols`].
+    fn fit_negative_binomial(&self, formula: &str) -> PyResult<NegativeBinomialFormulaFit> {
+        let fit = self
+            .inner
+            .fit_negative_binomial(formula)
+            .map_err(to_py_err)?;
+        Ok(NegativeBinomialFormulaFit { inner: fit })
+    }
+
+    /// Fit a GLM and retain the formula's categorical schema for safe
+    /// out-of-sample `.predict()`. See [`DataFrame::fit_ols`]; `family` takes
+    /// the same values as [`DataFrame::glm`].
+    fn fit_glm(&self, py: Python<'_>, formula: &str, family: &str) -> PyResult<GlmFormulaFit> {
+        let family = match family.to_lowercase().as_str() {
+            "gaussian" => RsGlmFamily::Gaussian,
+            "binomial" => RsGlmFamily::Binomial,
+            "poisson" => RsGlmFamily::Poisson,
+            "gamma" => RsGlmFamily::Gamma,
+            "inverse_gaussian" => RsGlmFamily::InverseGaussian,
+            other => {
+                return Err(to_py_err(format!(
+                    "unknown GLM family '{other}', expected 'gaussian', 'binomial', 'poisson', 'gamma', or 'inverse_gaussian'"
+                )))
+            }
+        };
+        let fit = self.inner.fit_glm(formula, family).map_err(to_py_err)?;
+        let result = glm_result_to_py(py, fit.result.clone())?;
+        Ok(GlmFormulaFit { result, inner: fit })
     }
 
     /// Fit a GLM: `family` is one of `"gaussian"`, `"binomial"`, `"poisson"`,
@@ -6322,6 +6722,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OrderedLogitResult>()?;
     m.add_class::<ZeroInflatedPoisson>()?;
     m.add_class::<ZeroInflatedPoissonResult>()?;
+    m.add_class::<ZeroInflatedNegativeBinomial>()?;
+    m.add_class::<ZeroInflatedNegativeBinomialResult>()?;
     m.add_class::<KaplanMeier>()?;
     m.add_class::<KaplanMeierResult>()?;
     m.add_class::<LogRankResult>()?;
@@ -6334,6 +6736,7 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GlmmBinomial>()?;
     m.add_class::<GlmmPoisson>()?;
     m.add_class::<GlmmResult>()?;
+    m.add_class::<GlmmSlopeResult>()?;
     m.add_class::<Gee>()?;
     m.add_class::<GeeResult>()?;
     m.add_class::<Arima>()?;
@@ -6358,6 +6761,12 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PanelReResult>()?;
     m.add_class::<HausmanResult>()?;
     m.add_class::<DataFrame>()?;
+    m.add_class::<Prediction>()?;
+    m.add_class::<OlsFormulaFit>()?;
+    m.add_class::<LogisticFormulaFit>()?;
+    m.add_class::<ProbitFormulaFit>()?;
+    m.add_class::<NegativeBinomialFormulaFit>()?;
+    m.add_class::<GlmFormulaFit>()?;
     m.add_class::<Sarima>()?;
     m.add_class::<SarimaResult>()?;
     m.add_class::<Sarimax>()?;

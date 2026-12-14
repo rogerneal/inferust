@@ -830,6 +830,292 @@ pub struct GlmmResult {
     pub iterations: usize,
 }
 
+/// Result of a [`GlmmBinomial`] or [`GlmmPoisson`] random-intercept +
+/// random-slope PQL fit.
+#[derive(Debug, Clone)]
+pub struct GlmmSlopeResult {
+    pub coefficients: Vec<f64>,
+    pub std_errors: Vec<f64>,
+    pub z_statistics: Vec<f64>,
+    pub p_values: Vec<f64>,
+    pub feature_names: Vec<String>,
+    pub random_intercepts: BTreeMap<usize, f64>,
+    pub random_slopes: BTreeMap<usize, f64>,
+    pub fitted_values: Vec<f64>,
+    pub variance_random: f64,
+    pub variance_slope: f64,
+    pub group_count: usize,
+    pub iterations: usize,
+}
+
+/// Random-intercept + random-slope PQL fit (independent `b_i ~ N(0,σ²_b)`,
+/// `u_i ~ N(0,σ²_u)`, one slope column `slope_col` of `x`), via the same
+/// outer GLM-IRLS linearization as [`fit_glmm_random_intercept`]. Each
+/// group's 2-dimensional random effect is solved by a per-group Woodbury
+/// update on a 2×2 block instead of the scalar shrinkage used there.
+#[allow(clippy::too_many_arguments)]
+fn fit_glmm_random_intercept_slope(
+    family: GlmmFamily,
+    x: &[Vec<f64>],
+    y: &[f64],
+    groups: &[usize],
+    slope_col: usize,
+    feature_names: &[String],
+    max_iter: usize,
+) -> Result<GlmmSlopeResult> {
+    let n = y.len();
+    if n == 0 {
+        return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+    }
+    if x.len() != n || groups.len() != n {
+        return Err(InferustError::DimensionMismatch {
+            x_rows: x.len(),
+            y_len: n,
+        });
+    }
+    if x.iter().any(|row| slope_col >= row.len()) {
+        return Err(InferustError::InvalidInput(
+            "slope_col out of range for x".into(),
+        ));
+    }
+    if family == GlmmFamily::Binomial {
+        if let Some(v) = y.iter().find(|v| !(**v == 0.0 || **v == 1.0)) {
+            return Err(InferustError::InvalidInput(format!(
+                "GLMM binomial requires 0/1 responses, got {v}"
+            )));
+        }
+    } else if let Some(v) = y.iter().find(|v| **v < 0.0 || !v.is_finite()) {
+        return Err(InferustError::InvalidInput(format!(
+            "GLMM Poisson requires finite, non-negative counts, got {v}"
+        )));
+    }
+
+    let k = if x.is_empty() { 1 } else { x[0].len() + 1 };
+    let mut x_mat = DMatrix::zeros(n, k);
+    for (i, row) in x.iter().enumerate() {
+        x_mat[(i, 0)] = 1.0;
+        for (j, &v) in row.iter().enumerate() {
+            x_mat[(i, j + 1)] = v;
+        }
+    }
+    let slope_values: Vec<f64> = x.iter().map(|row| row[slope_col]).collect();
+
+    let mut group_ids: Vec<usize> = groups.to_vec();
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    let q = group_ids.len();
+    let group_indices: Vec<Vec<usize>> = group_ids
+        .iter()
+        .map(|&gid| {
+            groups
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &g)| if g == gid { Some(i) } else { None })
+                .collect()
+        })
+        .collect();
+    let group_of: Vec<usize> = groups
+        .iter()
+        .map(|gid| group_ids.iter().position(|g| g == gid).unwrap())
+        .collect();
+
+    let mut beta = DVector::zeros(k);
+    let mut re_hat = vec![DVector::<f64>::zeros(2); q]; // (b_i, u_i) per group
+    let mut sigma2_b = 1.0_f64;
+    let mut sigma2_u = 1.0_f64;
+    let mut iterations = 0;
+    let mut final_w = vec![0.0_f64; n];
+
+    let r_row = |j: usize| DVector::from_vec(vec![1.0, slope_values[j]]);
+
+    for outer in 0..max_iter.max(1) {
+        iterations = outer + 1;
+        let eta: Vec<f64> = (0..n)
+            .map(|i| {
+                let gi = group_of[i];
+                (x_mat.row(i) * &beta)[(0, 0)] + re_hat[gi][0] + re_hat[gi][1] * slope_values[i]
+            })
+            .collect();
+        let mut w = vec![0.0_f64; n];
+        let mut z = vec![0.0_f64; n];
+        for i in 0..n {
+            let (mu_i, w_i) = family.mu_and_weight(eta[i]);
+            let w_i = w_i.max(1e-10);
+            w[i] = w_i;
+            z[i] = eta[i] + (y[i] - mu_i) / w_i;
+        }
+        final_w = w.clone();
+
+        let mut inner_beta = beta.clone();
+        let mut inner_re = re_hat.clone();
+        for _inner in 0..100 {
+            let g_inv = DMatrix::from_diagonal(&DVector::from_vec(vec![
+                1.0 / sigma2_b.max(1e-12),
+                1.0 / sigma2_u.max(1e-12),
+            ]));
+
+            let mut new_re = vec![DVector::<f64>::zeros(2); q];
+            let mut post_cov = vec![DMatrix::<f64>::zeros(2, 2); q];
+            let mut xvx = DMatrix::zeros(k, k);
+            let mut xvz = DVector::zeros(k);
+            for (gi, idx) in group_indices.iter().enumerate() {
+                let mut a_i = DMatrix::<f64>::zeros(2, 2);
+                let mut b_i = DMatrix::<f64>::zeros(k, 2);
+                let mut c_i = DVector::<f64>::zeros(2);
+                let mut xtwx_i = DMatrix::<f64>::zeros(k, k);
+                let mut xtwz_i = DVector::<f64>::zeros(k);
+                for &j in idx {
+                    let row = x_mat.row(j).transpose();
+                    let r = r_row(j);
+                    a_i += w[j] * &r * r.transpose();
+                    b_i += w[j] * &row * r.transpose();
+                    c_i += w[j] * z[j] * &r;
+                    xtwx_i += w[j] * &row * row.transpose();
+                    xtwz_i += w[j] * z[j] * &row;
+                }
+                let m_i = &g_inv + &a_i;
+                let m_inv = m_i.try_inverse().ok_or(InferustError::SingularMatrix)?;
+
+                new_re[gi] = &m_inv * &c_i;
+                post_cov[gi] = m_inv.clone();
+
+                xvx += &xtwx_i - &b_i * &m_inv * b_i.transpose();
+                xvz += &xtwz_i - &b_i * &m_inv * &c_i;
+            }
+            let new_beta = xvx
+                .clone()
+                .lu()
+                .solve(&xvz)
+                .ok_or(InferustError::SingularMatrix)?;
+
+            // Residualize the random-effect posterior means against the new
+            // beta (the joint GLS solve above used raw `z`, not `z - Xβ`, so
+            // the per-group means mix fixed and random signal: respin once
+            // with the residual to separate them, matching the scalar EM's
+            // `resid_i` step).
+            for (gi, idx) in group_indices.iter().enumerate() {
+                let mut a_i = DMatrix::<f64>::zeros(2, 2);
+                let mut c_i = DVector::<f64>::zeros(2);
+                for &j in idx {
+                    let r = r_row(j);
+                    let resid = z[j] - (x_mat.row(j) * &new_beta)[(0, 0)];
+                    a_i += w[j] * &r * r.transpose();
+                    c_i += w[j] * resid * &r;
+                }
+                let m_i = &g_inv + &a_i;
+                let m_inv = m_i.try_inverse().ok_or(InferustError::SingularMatrix)?;
+                new_re[gi] = &m_inv * &c_i;
+                post_cov[gi] = m_inv;
+            }
+
+            let new_sigma2_b = ((0..q)
+                .map(|gi| new_re[gi][0] * new_re[gi][0] + post_cov[gi][(0, 0)])
+                .sum::<f64>()
+                / q as f64)
+                .max(1e-10);
+            let new_sigma2_u = ((0..q)
+                .map(|gi| new_re[gi][1] * new_re[gi][1] + post_cov[gi][(1, 1)])
+                .sum::<f64>()
+                / q as f64)
+                .max(1e-10);
+
+            let delta = (&new_beta - &inner_beta).norm()
+                + (new_sigma2_b - sigma2_b).abs()
+                + (new_sigma2_u - sigma2_u).abs()
+                + (0..q)
+                    .map(|gi| (&new_re[gi] - &inner_re[gi]).norm())
+                    .sum::<f64>();
+            inner_beta = new_beta;
+            inner_re = new_re;
+            sigma2_b = new_sigma2_b;
+            sigma2_u = new_sigma2_u;
+            if delta < 1e-9 {
+                break;
+            }
+        }
+
+        let delta_outer = (&inner_beta - &beta).norm()
+            + (0..q)
+                .map(|gi| (&inner_re[gi] - &re_hat[gi]).norm())
+                .sum::<f64>();
+        beta = inner_beta;
+        re_hat = inner_re;
+        if delta_outer < 1e-8 {
+            break;
+        }
+    }
+
+    // Final information matrix for fixed-effect SEs, mirroring the scalar
+    // case's final Woodbury pass at the converged weights/variances.
+    let g_inv = DMatrix::from_diagonal(&DVector::from_vec(vec![
+        1.0 / sigma2_b.max(1e-12),
+        1.0 / sigma2_u.max(1e-12),
+    ]));
+    let mut xvx = DMatrix::zeros(k, k);
+    for idx in &group_indices {
+        let mut a_i = DMatrix::<f64>::zeros(2, 2);
+        let mut b_i = DMatrix::<f64>::zeros(k, 2);
+        let mut xtwx_i = DMatrix::<f64>::zeros(k, k);
+        for &j in idx {
+            let row = x_mat.row(j).transpose();
+            let r = r_row(j);
+            a_i += final_w[j] * &r * r.transpose();
+            b_i += final_w[j] * &row * r.transpose();
+            xtwx_i += final_w[j] * &row * row.transpose();
+        }
+        let m_i = &g_inv + &a_i;
+        let m_inv = m_i.try_inverse().ok_or(InferustError::SingularMatrix)?;
+        xvx += &xtwx_i - &b_i * &m_inv * b_i.transpose();
+    }
+    let cov_beta = xvx.try_inverse().ok_or(InferustError::SingularMatrix)?;
+    let std_errors: Vec<f64> = (0..k).map(|j| cov_beta[(j, j)].max(0.0).sqrt()).collect();
+    let coefficients: Vec<f64> = beta.iter().cloned().collect();
+    let z_statistics: Vec<f64> = coefficients
+        .iter()
+        .zip(std_errors.iter())
+        .map(|(&c, &se)| if se > 0.0 { c / se } else { f64::NAN })
+        .collect();
+    let normal = statrs::distribution::Normal::new(0.0, 1.0)
+        .map_err(|_| InferustError::InvalidInput("invalid normal distribution".into()))?;
+    let p_values: Vec<f64> = z_statistics
+        .iter()
+        .map(|z| 2.0 * (1.0 - normal.cdf(z.abs())))
+        .collect();
+
+    let mut random_intercepts: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut random_slopes: BTreeMap<usize, f64> = BTreeMap::new();
+    for (gi, &gid) in group_ids.iter().enumerate() {
+        random_intercepts.insert(gid, re_hat[gi][0]);
+        random_slopes.insert(gid, re_hat[gi][1]);
+    }
+    let fitted_values: Vec<f64> = (0..n)
+        .map(|i| {
+            let gi = group_of[i];
+            let eta =
+                (x_mat.row(i) * &beta)[(0, 0)] + re_hat[gi][0] + re_hat[gi][1] * slope_values[i];
+            family.mu_and_weight(eta).0
+        })
+        .collect();
+
+    let mut all_feature_names = vec!["const".to_string()];
+    all_feature_names.extend(feature_names.iter().cloned());
+
+    Ok(GlmmSlopeResult {
+        coefficients,
+        std_errors,
+        z_statistics,
+        p_values,
+        feature_names: all_feature_names,
+        random_intercepts,
+        random_slopes,
+        fitted_values,
+        variance_random: sigma2_b,
+        variance_slope: sigma2_u,
+        group_count: q,
+        iterations,
+    })
+}
+
 fn fit_glmm_random_intercept(
     family: GlmmFamily,
     x: &[Vec<f64>],
@@ -1104,6 +1390,27 @@ impl GlmmBinomial {
             self.max_iter,
         )
     }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column, closing the gap against the `glmm` Rust
+    /// crate's random-slope support (R's `lme4::glmer(y ~ x + (1 + x | group))`).
+    pub fn fit_random_intercept_slope(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+        slope_col: usize,
+    ) -> Result<GlmmSlopeResult> {
+        fit_glmm_random_intercept_slope(
+            GlmmFamily::Binomial,
+            x,
+            y,
+            groups,
+            slope_col,
+            &self.feature_names,
+            self.max_iter,
+        )
+    }
 }
 
 /// Poisson GLMM with a random intercept, fit via the same PQL scheme as
@@ -1152,6 +1459,26 @@ impl GlmmPoisson {
             x,
             y,
             groups,
+            &self.feature_names,
+            self.max_iter,
+        )
+    }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column. See [`GlmmBinomial::fit_random_intercept_slope`].
+    pub fn fit_random_intercept_slope(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+        slope_col: usize,
+    ) -> Result<GlmmSlopeResult> {
+        fit_glmm_random_intercept_slope(
+            GlmmFamily::Poisson,
+            x,
+            y,
+            groups,
+            slope_col,
             &self.feature_names,
             self.max_iter,
         )
@@ -1351,6 +1678,53 @@ mod tests {
         assert!((fit.coefficients[0] - true_beta0).abs() < 0.2);
         assert!((fit.coefficients[1] - true_beta1).abs() < 0.2);
         assert!((fit.variance_random.sqrt() - true_sigma_b).abs() < 0.3);
+        for se in &fit.std_errors {
+            assert!(*se > 0.0 && se.is_finite());
+        }
+    }
+
+    #[test]
+    fn glmm_binomial_random_slope_recovers_true_parameters() {
+        // q=50 groups x n_i=30 obs; true intercept=0.2, slope=0.6; random
+        // intercept sd=0.4, random slope sd=0.3 (independent), on the logit
+        // scale.
+        let mut rng = Xorshift64(0x5eed_a5a5_1357_2468);
+        let q = 50;
+        let n_i = 30;
+        let true_beta0 = 0.2;
+        let true_beta1 = 0.6;
+        let true_sigma_b = 0.4;
+        let true_sigma_u = 0.3;
+
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        let mut groups = Vec::new();
+        for g in 0..q {
+            let b_i = true_sigma_b * rng.standard_normal();
+            let u_i = true_sigma_u * rng.standard_normal();
+            for _ in 0..n_i {
+                let xi = rng.standard_normal();
+                let eta = true_beta0 + true_beta1 * xi + b_i + u_i * xi;
+                let mu = 1.0 / (1.0 + (-eta).exp());
+                let yi = if rng.next_u01() < mu { 1.0 } else { 0.0 };
+                x.push(vec![xi]);
+                y.push(yi);
+                groups.push(g);
+            }
+        }
+
+        let fit = GlmmBinomial::new()
+            .max_iter(25)
+            .fit_random_intercept_slope(&x, &y, &groups, 0)
+            .expect("GLMM binomial random-slope fit failed");
+
+        assert_eq!(fit.group_count, q);
+        assert!((fit.coefficients[0] - true_beta0).abs() < 0.2);
+        assert!((fit.coefficients[1] - true_beta1).abs() < 0.25);
+        assert!((fit.variance_random.sqrt() - true_sigma_b).abs() < 0.3);
+        assert!((fit.variance_slope.sqrt() - true_sigma_u).abs() < 0.3);
+        assert_eq!(fit.random_intercepts.len(), q);
+        assert_eq!(fit.random_slopes.len(), q);
         for se in &fit.std_errors {
             assert!(*se > 0.0 && se.is_finite());
         }

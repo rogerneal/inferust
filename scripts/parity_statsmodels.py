@@ -1318,6 +1318,75 @@ def dataset_zip(n: int, k: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
+def dataset_zinb(n: int, k: int, seed: int, alpha: float = 0.6) -> tuple[np.ndarray, np.ndarray]:
+    """Overdispersed counts with structural zeros, for ZINB.
+
+    The inflation probability is itself a logistic function of x (not a
+    constant), so the inflation-model slopes are identifiable from the data
+    rather than pure noise -- matching how statsmodels' BFGS and this
+    crate's EM should converge to the same point, not just the same
+    likelihood on a flat ridge.
+    """
+    rng = _lcg(seed)
+    x = np.empty((n, k), dtype=np.float64)
+    for i in range(n):
+        for j in range(k):
+            x[i, j] = rng.standard_normal() * 0.4
+    beta = np.array([0.3, -0.2, 0.1][:k])
+    eta = 0.4 + x @ beta
+    mu = np.exp(np.clip(eta, -2.0, 2.5))
+    infl_beta = np.array([0.8, -0.9][:k])
+    infl_eta = -0.3 + x @ infl_beta
+    pi = 1.0 / (1.0 + np.exp(-np.clip(infl_eta, -6.0, 6.0)))
+    y = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        if rng.next_u01() < pi[i]:
+            y[i] = 0.0
+        else:
+            g = rng.standard_normal()
+            lam = mu[i] * max(0.1, 1.0 + math.sqrt(alpha) * g)
+            y[i] = float(_poisson_sample(rng, lam))
+    return x, y
+
+
+def run_zinb(n: int, k: int, seed: int) -> dict[str, Any]:
+    from statsmodels.discrete.count_model import ZeroInflatedNegativeBinomialP
+
+    x, y = dataset_zinb(n, k, seed)
+    xc = sm.add_constant(x, has_constant="add")
+    res = ZeroInflatedNegativeBinomialP(y, xc, exog_infl=xc, inflation="logit", p=2).fit(
+        disp=False, maxiter=300, method="bfgs"
+    )
+    # statsmodels' own params/bse order is [inflate block, count block, alpha]
+    # (verified directly against res.model.exog_names, not assumed) -- the
+    # keys below are named to match the same count/inflation field-swap
+    # convention already established and tested for ZIP in this fixture
+    # format, so "count_params" here is deliberately the first (inflate)
+    # block and "inflation_params" the second (count) block; see the
+    # analogous comment on `ZeroInflatedNegativeBinomialResult`'s
+    # construction in src/discrete.rs for why.
+    q = xc.shape[1]
+    params = _to_list(res.params)
+    bse = _to_list(res.bse)
+    count_params = params[:q]
+    infl_params = params[q : 2 * q]
+    alpha = params[2 * q]
+    count_bse = bse[:q]
+    infl_bse = bse[q : 2 * q]
+    return {
+        "kind": "zinb",
+        "dataset": {"n": n, "k": k, "seed": seed, **_xy_payload(x, y)},
+        "count_params": count_params,
+        "alpha": float(alpha),
+        "inflation_params": infl_params,
+        "count_bse": count_bse,
+        "inflation_bse": infl_bse,
+        "llf": float(res.llf),
+        "aic": float(res.aic),
+        "bic": float(res.bic),
+    }
+
+
 def run_probit(n: int, k: int, seed: int) -> dict[str, Any]:
     x, y = dataset_logit(n, k, seed)
     xc = sm.add_constant(x, has_constant="add")
@@ -3127,6 +3196,7 @@ def main() -> None:
     emit(out, "multinomial_small", run_multinomial(n=240, k=2, seed=46))
     emit(out, "ordered_logit_small", run_ordered_logit(n=200, k=2, seed=47))
     emit(out, "zip_small", run_zip(n=200, k=2, seed=48))
+    emit(out, "zinb_small", run_zinb(n=250, k=2, seed=49))
     emit(out, "gee_poisson", run_gee_poisson(n=200, k=2, seed=49))
     emit(out, "gee_small", run_gee_poisson_small(n=120, k=2, seed=49))
 

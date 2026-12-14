@@ -2,6 +2,60 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.22.0] - 2026-12-14
+
+### Added
+
+Python bindings for everything added in `inferust` 0.9.8 below:
+`ZeroInflatedNegativeBinomial`/`ZeroInflatedNegativeBinomialResult`,
+`DataFrame.fit_logistic`/`fit_probit`/`fit_negative_binomial`/`fit_glm` and
+their `*FormulaFit` result types (`LogisticFormulaFit`, `ProbitFormulaFit`,
+`NegativeBinomialFormulaFit`, `GlmFormulaFit`), and
+`GlmmBinomial.fit_random_intercept_slope` /
+`GlmmPoisson.fit_random_intercept_slope`.
+
+## [0.9.8] - 2026-12-14
+
+### Added
+
+- **`discrete::ZeroInflatedNegativeBinomial`**: a zero-inflated NB2 model
+  (EM algorithm), closing the gap against statsmodels'
+  `ZeroInflatedNegativeBinomialP` — `ZeroInflatedPoisson` alone has no
+  separate dispersion parameter, so it understates uncertainty on
+  overdispersed count data with excess zeros (claims, support tickets,
+  defect counts with occasional spikes). Verified against a new
+  statsmodels reference fixture (`zinb_small`, with an inflation
+  probability that is itself a logistic function of the covariates, so the
+  inflation slopes are identifiable rather than pure noise) to 1e-3 on
+  coefficients and alpha, matching the precision already established for
+  `ZeroInflatedPoisson`.
+
+- **`mixed::GlmmBinomial`/`GlmmPoisson` random-intercept-and-slope PQL
+  fits** (`fit_random_intercept_slope`): generalizes the existing
+  random-intercept-only GLMM support to a 2-dimensional per-group random
+  effect (intercept + one slope), via per-group 2×2 Woodbury blocks in the
+  same PQL EM loop. Validated by parameter recovery on simulated data
+  (q=50 groups, both intercept and slope variance recovered to within
+  tolerance).
+
+- **`DataFrame::fit_logistic`/`fit_probit`/`fit_negative_binomial`/`fit_glm`**:
+  generalizes the formula API's schema-aware out-of-sample prediction
+  (previously only `fit_ols`) to every other common classification/count
+  model. Each returns a `FormulaFit<R>` that remembers the fitted
+  categorical level order, so `.predict()`/`.predict_interval()` on new
+  rows encode a categorical column exactly as training data was encoded —
+  even if the new rows list the same levels in a different order — instead
+  of requiring the caller to one-hot encode new data by hand.
+
+### Changed
+
+Added `docs/benchmarks.md` and `scripts/benchmark_mixedlm.py`, quantifying
+`MixedLinearModel`'s speed advantage over `statsmodels.MixedLM` (5–13x
+across three data sizes, same machine, same data) — a known community
+complaint about statsmodels vs. R's `lme4` that this crate's own earlier
+performance fixes (removing redundant per-group matrix allocation in the
+EM/profile-REML loop) already addressed.
+
 ## Python package [0.21.0] - 2026-12-14
 
 ### Added
