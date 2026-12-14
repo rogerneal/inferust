@@ -16,10 +16,13 @@ use ::inferust::gee::{
 };
 use ::inferust::glm::{
     Gamma as RsGamma, InverseGaussian as RsInverseGaussian, Logistic as RsLogistic,
-    Poisson as RsPoisson,
+    Poisson as RsPoisson, Tweedie as RsTweedie,
 };
 use ::inferust::glm_family::{GlmFamily as RsGlmFamily, GlmResult as RsGlmResult};
-use ::inferust::mixed::MixedLinearModel as RsMixedLinearModel;
+use ::inferust::mixed::{
+    GlmmBinomial as RsGlmmBinomial, GlmmPoisson as RsGlmmPoisson,
+    MixedLinearModel as RsMixedLinearModel,
+};
 use ::inferust::panel::PanelOls as RsPanelOls;
 use ::inferust::regression::{Ols as RsOls, Wls as RsWls};
 use ::inferust::survival::{CoxPh as RsCoxPh, KaplanMeier as RsKaplanMeier};
@@ -1244,6 +1247,124 @@ impl Gamma {
     }
 }
 
+/// Result of fitting a [`Tweedie`] model.
+#[pyclass(module = "inferust")]
+struct TweedieResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    z_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    pseudo_r_squared: f64,
+    #[pyo3(get)]
+    deviance: f64,
+    #[pyo3(get)]
+    dispersion: f64,
+    #[pyo3(get)]
+    aic: f64,
+    #[pyo3(get)]
+    bic: f64,
+    #[pyo3(get)]
+    var_power: f64,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    inner: ::inferust::glm::TweedieResult,
+}
+
+#[pymethods]
+impl TweedieResult {
+    /// Response, Pearson, and deviance residuals for the training data.
+    fn residuals(&self) -> GlmResiduals {
+        glm_residuals_from_rust(self.inner.residuals())
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    fn likelihood_ratio_test(&self) -> PyResult<LikelihoodRatioTest> {
+        self.inner
+            .likelihood_ratio_test()
+            .map(likelihood_ratio_test_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Fitted mean confidence intervals for the training rows.
+    fn fitted_mean_intervals(&self, alpha: f64) -> PyResult<Vec<GlmPredictionInterval>> {
+        self.inner
+            .fitted_mean_intervals(alpha)
+            .map(glm_prediction_intervals_from_rust)
+            .map_err(to_py_err)
+    }
+
+    /// Mean confidence intervals for raw X rows, without the intercept column.
+    fn predict_mean_intervals(
+        &self,
+        x: Vec<Vec<f64>>,
+        alpha: f64,
+    ) -> PyResult<Vec<GlmPredictionInterval>> {
+        self.inner
+            .predict_mean_intervals(&x, alpha)
+            .map(glm_prediction_intervals_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+/// Tweedie regression (log link), for right-skewed non-negative outcomes
+/// with a point mass at zero (insurance claims, rainfall, ...). Variance is
+/// `V(mu) = mu^var_power`; `var_power` defaults to 1.5 (compound
+/// Poisson-Gamma), matching `statsmodels.families.Tweedie()`.
+///
+/// >>> import inferust
+/// >>> model = inferust.Tweedie(var_power=1.5)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct Tweedie {
+    feature_names: Option<Vec<String>>,
+    var_power: f64,
+}
+
+#[pymethods]
+impl Tweedie {
+    #[new]
+    #[pyo3(signature = (var_power=1.5, feature_names=None))]
+    fn new(var_power: f64, feature_names: Option<Vec<String>>) -> Self {
+        Tweedie {
+            feature_names,
+            var_power,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<TweedieResult> {
+        let mut model = RsTweedie::new().with_var_power(self.var_power);
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(TweedieResult {
+            coefficients: result.coefficients.clone(),
+            std_errors: result.std_errors.clone(),
+            z_statistics: result.z_statistics.clone(),
+            p_values: result.p_values.clone(),
+            fitted_values: result.fitted_values.clone(),
+            log_likelihood: result.log_likelihood,
+            pseudo_r_squared: result.pseudo_r_squared,
+            deviance: result.deviance,
+            dispersion: result.dispersion,
+            aic: result.aic,
+            bic: result.bic,
+            var_power: result.var_power(),
+            feature_names: result.feature_names.clone(),
+            inner: result,
+        })
+    }
+}
+
 /// Result of fitting an [`InverseGaussian`] model.
 #[pyclass(module = "inferust")]
 struct InverseGaussianResult {
@@ -1922,6 +2043,123 @@ impl MixedLinear {
             group_count: result.group_count,
             reml_loglik: result.reml_loglik,
         })
+    }
+}
+
+/// Result of fitting a [`GlmmBinomial`] or [`GlmmPoisson`] random-intercept
+/// model.
+#[pyclass(module = "inferust")]
+struct GlmmResult {
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    z_statistics: Vec<f64>,
+    #[pyo3(get)]
+    p_values: Vec<f64>,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    random_intercepts: std::collections::BTreeMap<usize, f64>,
+    #[pyo3(get)]
+    fitted_values: Vec<f64>,
+    #[pyo3(get)]
+    variance_random: f64,
+    #[pyo3(get)]
+    group_count: usize,
+    #[pyo3(get)]
+    iterations: usize,
+}
+
+fn glmm_result_from_rust(result: ::inferust::mixed::GlmmResult) -> GlmmResult {
+    GlmmResult {
+        coefficients: result.coefficients,
+        std_errors: result.std_errors,
+        z_statistics: result.z_statistics,
+        p_values: result.p_values,
+        feature_names: result.feature_names,
+        random_intercepts: result.random_intercepts,
+        fitted_values: result.fitted_values,
+        variance_random: result.variance_random,
+        group_count: result.group_count,
+        iterations: result.iterations,
+    }
+}
+
+/// Binomial (logistic) GLMM with a random intercept, fit by penalized
+/// quasi-likelihood (PQL). Closes a gap neither `statsmodels` (no GLMM) nor
+/// most Rust crates other than `glmm` cover.
+///
+/// `groups` assigns each row to a cluster sharing a random intercept; `y`
+/// must be 0/1.
+///
+/// >>> import inferust
+/// >>> model = inferust.GlmmBinomial()
+/// >>> result = model.fit_random_intercept(x, y, groups)
+#[pyclass(module = "inferust")]
+struct GlmmBinomial {
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl GlmmBinomial {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        GlmmBinomial { feature_names }
+    }
+
+    fn fit_random_intercept(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+    ) -> PyResult<GlmmResult> {
+        let mut model = RsGlmmBinomial::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept(&x, &y, &groups)
+            .map_err(to_py_err)?;
+        Ok(glmm_result_from_rust(result))
+    }
+}
+
+/// Poisson GLMM with a random intercept, fit by the same PQL scheme as
+/// [`GlmmBinomial`]. `y` must be non-negative counts.
+///
+/// >>> import inferust
+/// >>> model = inferust.GlmmPoisson()
+/// >>> result = model.fit_random_intercept(x, y, groups)
+#[pyclass(module = "inferust")]
+struct GlmmPoisson {
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl GlmmPoisson {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        GlmmPoisson { feature_names }
+    }
+
+    fn fit_random_intercept(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+    ) -> PyResult<GlmmResult> {
+        let mut model = RsGlmmPoisson::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept(&x, &y, &groups)
+            .map_err(to_py_err)?;
+        Ok(glmm_result_from_rust(result))
     }
 }
 
@@ -6063,6 +6301,8 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PoissonResult>()?;
     m.add_class::<Gamma>()?;
     m.add_class::<GammaResult>()?;
+    m.add_class::<Tweedie>()?;
+    m.add_class::<TweedieResult>()?;
     m.add_class::<InverseGaussian>()?;
     m.add_class::<InverseGaussianResult>()?;
     m.add_class::<GlmResiduals>()?;
@@ -6091,6 +6331,9 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CoxPhResult>()?;
     m.add_class::<MixedLinear>()?;
     m.add_class::<MixedLinearResult>()?;
+    m.add_class::<GlmmBinomial>()?;
+    m.add_class::<GlmmPoisson>()?;
+    m.add_class::<GlmmResult>()?;
     m.add_class::<Gee>()?;
     m.add_class::<GeeResult>()?;
     m.add_class::<Arima>()?;

@@ -304,6 +304,33 @@ class Gamma:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
     def fit(self, x: list[list[float]], y: list[float]) -> GammaResult: ...
 
+class TweedieResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    z_statistics: list[float]
+    p_values: list[float]
+    fitted_values: list[float]
+    log_likelihood: float
+    pseudo_r_squared: float
+    deviance: float
+    dispersion: float
+    aic: float
+    bic: float
+    var_power: float
+    feature_names: list[str]
+    def residuals(self) -> GlmResiduals: ...
+    def likelihood_ratio_test(self) -> LikelihoodRatioTest: ...
+    def fitted_mean_intervals(self, alpha: float) -> list[GlmPredictionInterval]: ...
+    def predict_mean_intervals(
+        self, x: list[list[float]], alpha: float
+    ) -> list[GlmPredictionInterval]: ...
+
+class Tweedie:
+    def __init__(
+        self, var_power: float = 1.5, feature_names: Optional[list[str]] = None
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> TweedieResult: ...
+
 class InverseGaussianResult:
     coefficients: list[float]
     std_errors: list[float]
@@ -465,6 +492,30 @@ class MixedLinear:
     def fit_random_intercept(
         self, x: list[list[float]], y: list[float], groups: list[int]
     ) -> MixedLinearResult: ...
+
+class GlmmResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    z_statistics: list[float]
+    p_values: list[float]
+    feature_names: list[str]
+    random_intercepts: dict[int, float]
+    fitted_values: list[float]
+    variance_random: float
+    group_count: int
+    iterations: int
+
+class GlmmBinomial:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit_random_intercept(
+        self, x: list[list[float]], y: list[float], groups: list[int]
+    ) -> GlmmResult: ...
+
+class GlmmPoisson:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit_random_intercept(
+        self, x: list[list[float]], y: list[float], groups: list[int]
+    ) -> GlmmResult: ...
 
 class GeeResult:
     coefficients: list[float]

@@ -410,6 +410,45 @@ def run_gamma(n: int, k: int, seed: int) -> dict[str, Any]:
     return out
 
 
+def dataset_tweedie(n: int, k: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """X[i,j] ~ N(0, 0.5); mu = exp(0.5 + X*beta); y = mu * (1 + 0.4*N(0,1)),
+    floored at zero (not away from it) so the dataset includes a realistic
+    mass of exact zeros, matching Tweedie's point-mass-at-zero support."""
+    rng = _lcg(seed)
+    x = np.empty((n, k), dtype=np.float64)
+    for i in range(n):
+        for j in range(k):
+            x[i, j] = rng.standard_normal() * 0.5
+    beta = np.array([0.3, -0.2, 0.1][:k])
+    eta = 0.5 + x @ beta
+    mu = np.exp(np.clip(eta, -3.0, 3.0))
+    y = np.array([max(mu[i] * (1.0 + 0.4 * rng.standard_normal()), 0.0) for i in range(n)])
+    return x, y
+
+
+def run_tweedie(n: int, k: int, seed: int, var_power: float = 1.5) -> dict[str, Any]:
+    """Fit a Tweedie GLM (log link, fixed `var_power`), matching
+    `inferust::glm::Tweedie::new().with_var_power(var_power)`."""
+    x, y = dataset_tweedie(n, k, seed)
+    xc = sm.add_constant(x, has_constant="add")
+    with np.errstate(all="ignore"):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fam = sm.families.Tweedie(var_power=var_power, link=sm.families.links.Log())
+            res = sm.GLM(y, xc, family=fam).fit()
+    return {
+        "kind": "tweedie",
+        "dataset": {"n": n, "k": k, "seed": seed, "var_power": var_power, **_xy_payload(x, y)},
+        "params": _to_list(res.params),
+        "bse": _to_list(res.bse),
+        "deviance": float(res.deviance),
+        "pearson_chi2": float(res.pearson_chi2),
+        "scale": float(res.scale),
+    }
+
+
 def run_inverse_gaussian(n: int, k: int, seed: int) -> dict[str, Any]:
     """Fit an InverseGaussian GLM with Log link, matching
     `inferust::glm::InverseGaussian::new()` / `GlmFamily::InverseGaussian`."""
@@ -3015,6 +3054,7 @@ def main() -> None:
     emit(out, "poisson_small", run_poisson(n=200, k=3, seed=5))
     emit(out, "gamma_glm", run_gamma(n=150, k=2, seed=41))
     emit(out, "inverse_gaussian_glm", run_inverse_gaussian(n=150, k=2, seed=42))
+    emit(out, "tweedie_glm", run_tweedie(n=150, k=2, seed=43))
 
     # Regularized regression
     emit(out, "ridge_small", run_regularized("ridge", n=80, k=3, seed=31, alpha=0.5, l1_ratio=0.0))

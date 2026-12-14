@@ -778,9 +778,406 @@ fn profile_reml_random_intercept(
     Ok((best.1, best.2, best.3))
 }
 
+/// Generalized linear mixed model (GLMM) family for the random-intercept PQL
+/// fit below. `statsmodels` has no GLMM at all (an open feature request);
+/// the `glmm` Rust crate has one, so this closes that specific competitive
+/// gap rather than being plain GLM/LMM parity work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlmmFamily {
+    /// Canonical logit link: `mu = 1/(1+exp(-eta))`, `V(mu) = mu(1-mu)`.
+    Binomial,
+    /// Canonical log link: `mu = exp(eta)`, `V(mu) = mu`.
+    Poisson,
+}
+
+impl GlmmFamily {
+    fn mu_and_weight(&self, eta: f64) -> (f64, f64) {
+        match self {
+            GlmmFamily::Binomial => {
+                let mu = 1.0 / (1.0 + (-eta).clamp(-700.0, 700.0).exp());
+                let mu = mu.clamp(1e-10, 1.0 - 1e-10);
+                (mu, mu * (1.0 - mu))
+            }
+            GlmmFamily::Poisson => {
+                let mu = eta.clamp(-700.0, 700.0).exp().max(1e-10);
+                (mu, mu)
+            }
+        }
+    }
+}
+
+/// Result of a [`GlmmFamily`] random-intercept PQL fit.
+#[derive(Debug, Clone)]
+pub struct GlmmResult {
+    /// Fixed-effect coefficient estimates (intercept first).
+    pub coefficients: Vec<f64>,
+    /// Approximate standard errors (Breslow–Clayton PQL information matrix;
+    /// like all PQL standard errors, these are known to be slightly
+    /// anti-conservative versus exact Laplace/adaptive-quadrature GLMMs,
+    /// which this crate does not implement).
+    pub std_errors: Vec<f64>,
+    pub z_statistics: Vec<f64>,
+    pub p_values: Vec<f64>,
+    pub feature_names: Vec<String>,
+    /// Estimated random intercepts (EBLUP) per group, on the linear-predictor scale.
+    pub random_intercepts: BTreeMap<usize, f64>,
+    /// Fitted mean response (fixed + random effects, on the response scale).
+    pub fitted_values: Vec<f64>,
+    /// Random-intercept variance `σ²_b` on the linear-predictor scale.
+    pub variance_random: f64,
+    pub group_count: usize,
+    /// Number of outer PQL iterations used.
+    pub iterations: usize,
+}
+
+fn fit_glmm_random_intercept(
+    family: GlmmFamily,
+    x: &[Vec<f64>],
+    y: &[f64],
+    groups: &[usize],
+    feature_names: &[String],
+    max_iter: usize,
+) -> Result<GlmmResult> {
+    let n = y.len();
+    if n == 0 {
+        return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+    }
+    if x.len() != n || groups.len() != n {
+        return Err(InferustError::DimensionMismatch {
+            x_rows: x.len(),
+            y_len: n,
+        });
+    }
+    if family == GlmmFamily::Binomial {
+        if let Some(v) = y.iter().find(|v| !(**v == 0.0 || **v == 1.0)) {
+            return Err(InferustError::InvalidInput(format!(
+                "GLMM binomial requires 0/1 responses, got {v}"
+            )));
+        }
+    } else if let Some(v) = y.iter().find(|v| **v < 0.0 || !v.is_finite()) {
+        return Err(InferustError::InvalidInput(format!(
+            "GLMM Poisson requires finite, non-negative counts, got {v}"
+        )));
+    }
+
+    let k = if x.is_empty() { 1 } else { x[0].len() + 1 };
+    let mut x_mat = DMatrix::zeros(n, k);
+    for (i, row) in x.iter().enumerate() {
+        x_mat[(i, 0)] = 1.0;
+        for (j, &v) in row.iter().enumerate() {
+            x_mat[(i, j + 1)] = v;
+        }
+    }
+
+    let mut group_ids: Vec<usize> = groups.to_vec();
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    let q = group_ids.len();
+    let group_indices: Vec<Vec<usize>> = group_ids
+        .iter()
+        .map(|&gid| {
+            groups
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &g)| if g == gid { Some(i) } else { None })
+                .collect()
+        })
+        .collect();
+    let group_of: Vec<usize> = groups
+        .iter()
+        .map(|gid| group_ids.iter().position(|g| g == gid).unwrap())
+        .collect();
+
+    let mut beta = DVector::zeros(k);
+    let mut b_hat = vec![0.0_f64; q];
+    let mut sigma2_b = 1.0_f64;
+    let mut iterations = 0;
+    let mut final_w = vec![0.0_f64; n];
+
+    for outer in 0..max_iter.max(1) {
+        iterations = outer + 1;
+        let eta: Vec<f64> = (0..n)
+            .map(|i| (x_mat.row(i) * &beta)[(0, 0)] + b_hat[group_of[i]])
+            .collect();
+        let mut w = vec![0.0_f64; n];
+        let mut z = vec![0.0_f64; n];
+        for i in 0..n {
+            let (mu_i, w_i) = family.mu_and_weight(eta[i]);
+            let w_i = w_i.max(1e-10);
+            w[i] = w_i;
+            z[i] = eta[i] + (y[i] - mu_i) / w_i;
+        }
+        final_w = w.clone();
+
+        // Inner EM: weighted random-intercept LMM with known per-observation
+        // precision `w[i]` (the GLM working weights), fixed-residual-variance
+        // analog of `MixedLinearModel::fit_random_intercept`'s EM loop.
+        let mut inner_beta = beta.clone();
+        let mut inner_b = b_hat.clone();
+        for _inner in 0..100 {
+            let mut new_b = vec![0.0_f64; q];
+            let mut var_b_post = vec![0.0_f64; q];
+            for (gi, idx) in group_indices.iter().enumerate() {
+                let w_sum: f64 = idx.iter().map(|&j| w[j]).sum();
+                let resid_w_sum: f64 = idx
+                    .iter()
+                    .map(|&j| w[j] * (z[j] - (x_mat.row(j) * &inner_beta)[(0, 0)]))
+                    .sum();
+                let denom = 1.0 + sigma2_b * w_sum;
+                new_b[gi] = sigma2_b * resid_w_sum / denom;
+                var_b_post[gi] = sigma2_b / denom;
+            }
+
+            // Weighted GLS for beta given current b via per-group Woodbury:
+            // V_i^-1 = diag(w_i) - sigma2_b * w_i w_i' / (1 + sigma2_b * sum(w_i))
+            let mut xvx = DMatrix::zeros(k, k);
+            let mut xvz = DVector::zeros(k);
+            for idx in &group_indices {
+                let w_sum: f64 = idx.iter().map(|&j| w[j]).sum();
+                let c = sigma2_b / (1.0 + sigma2_b * w_sum);
+                let mut xtwx_i = DMatrix::zeros(k, k);
+                let mut xtw_ones_i = DVector::zeros(k);
+                let mut xtwz_i = DVector::zeros(k);
+                let mut wz_sum = 0.0_f64;
+                for &j in idx {
+                    let row = x_mat.row(j).transpose();
+                    xtwx_i += w[j] * &row * row.transpose();
+                    xtw_ones_i += w[j] * &row;
+                    xtwz_i += w[j] * z[j] * &row;
+                    wz_sum += w[j] * z[j];
+                }
+                xvx += &xtwx_i - c * &xtw_ones_i * xtw_ones_i.transpose();
+                xvz += &xtwz_i - c * wz_sum * &xtw_ones_i;
+            }
+            let new_beta = xvx
+                .clone()
+                .lu()
+                .solve(&xvz)
+                .ok_or(InferustError::SingularMatrix)?;
+
+            let new_sigma2_b = ((0..q)
+                .map(|gi| new_b[gi] * new_b[gi] + var_b_post[gi])
+                .sum::<f64>()
+                / q as f64)
+                .max(1e-10);
+
+            let delta = (&new_beta - &inner_beta).norm()
+                + (new_sigma2_b - sigma2_b).abs()
+                + new_b
+                    .iter()
+                    .zip(inner_b.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .sum::<f64>();
+            inner_beta = new_beta;
+            inner_b = new_b;
+            sigma2_b = new_sigma2_b;
+            if delta < 1e-9 {
+                break;
+            }
+        }
+
+        let delta_outer = (&inner_beta - &beta).norm()
+            + inner_b
+                .iter()
+                .zip(b_hat.iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f64>();
+        beta = inner_beta;
+        b_hat = inner_b;
+        if delta_outer < 1e-8 {
+            break;
+        }
+    }
+
+    // Final weighted-GLS information matrix for fixed-effect standard errors,
+    // at the converged working weights and variance component (the standard
+    // Breslow–Clayton PQL approximation).
+    let mut xvx = DMatrix::zeros(k, k);
+    for idx in &group_indices {
+        let w_sum: f64 = idx.iter().map(|&j| final_w[j]).sum();
+        let c = sigma2_b / (1.0 + sigma2_b * w_sum);
+        let mut xtwx_i = DMatrix::zeros(k, k);
+        let mut xtw_ones_i = DVector::zeros(k);
+        for &j in idx {
+            let row = x_mat.row(j).transpose();
+            xtwx_i += final_w[j] * &row * row.transpose();
+            xtw_ones_i += final_w[j] * &row;
+        }
+        xvx += &xtwx_i - c * &xtw_ones_i * xtw_ones_i.transpose();
+    }
+    let cov_beta = xvx.try_inverse().ok_or(InferustError::SingularMatrix)?;
+    let std_errors: Vec<f64> = (0..k).map(|j| cov_beta[(j, j)].max(0.0).sqrt()).collect();
+    let coefficients: Vec<f64> = beta.iter().cloned().collect();
+    let z_statistics: Vec<f64> = coefficients
+        .iter()
+        .zip(std_errors.iter())
+        .map(|(&c, &se)| if se > 0.0 { c / se } else { f64::NAN })
+        .collect();
+    let normal = statrs::distribution::Normal::new(0.0, 1.0)
+        .map_err(|_| InferustError::InvalidInput("invalid normal distribution".into()))?;
+    let p_values: Vec<f64> = z_statistics
+        .iter()
+        .map(|z| 2.0 * (1.0 - normal.cdf(z.abs())))
+        .collect();
+
+    let mut random_intercepts: BTreeMap<usize, f64> = BTreeMap::new();
+    for (gi, &gid) in group_ids.iter().enumerate() {
+        random_intercepts.insert(gid, b_hat[gi]);
+    }
+    let fitted_values: Vec<f64> = (0..n)
+        .map(|i| {
+            let eta = (x_mat.row(i) * &beta)[(0, 0)] + b_hat[group_of[i]];
+            family.mu_and_weight(eta).0
+        })
+        .collect();
+
+    let mut all_feature_names = vec!["const".to_string()];
+    all_feature_names.extend(feature_names.iter().cloned());
+
+    Ok(GlmmResult {
+        coefficients,
+        std_errors,
+        z_statistics,
+        p_values,
+        feature_names: all_feature_names,
+        random_intercepts,
+        fitted_values,
+        variance_random: sigma2_b,
+        group_count: q,
+        iterations,
+    })
+}
+
+/// Binomial (logistic) GLMM with a random intercept, fit via penalized
+/// quasi-likelihood (PQL, Breslow & Clayton 1993): an inner weighted
+/// random-intercept LMM is re-fit at each outer GLM-IRLS linearization of
+/// `y` around the current fixed+random linear predictor, until both the
+/// fixed effects and the random-intercept variance stop moving.
+///
+/// `statsmodels` has no GLMM; it offers `BinomialBayesMixedGLM`, a
+/// variational-Bayes approximation with a different estimand, not a drop-in
+/// comparison. This targets the same model class as R's `lme4::glmer` and
+/// the `glmm` Rust crate's random-intercept binomial model.
+#[derive(Debug, Clone)]
+pub struct GlmmBinomial {
+    max_iter: usize,
+    feature_names: Vec<String>,
+}
+
+impl Default for GlmmBinomial {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GlmmBinomial {
+    pub fn new() -> Self {
+        Self {
+            max_iter: 25,
+            feature_names: Vec::new(),
+        }
+    }
+
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Fit with a single random intercept per group. `y` must be 0/1.
+    pub fn fit_random_intercept(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+    ) -> Result<GlmmResult> {
+        fit_glmm_random_intercept(
+            GlmmFamily::Binomial,
+            x,
+            y,
+            groups,
+            &self.feature_names,
+            self.max_iter,
+        )
+    }
+}
+
+/// Poisson GLMM with a random intercept, fit via the same PQL scheme as
+/// [`GlmmBinomial`]. See that type's docs for the method and its
+/// statsmodels/`glmm`-crate comparison.
+#[derive(Debug, Clone)]
+pub struct GlmmPoisson {
+    max_iter: usize,
+    feature_names: Vec<String>,
+}
+
+impl Default for GlmmPoisson {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GlmmPoisson {
+    pub fn new() -> Self {
+        Self {
+            max_iter: 25,
+            feature_names: Vec::new(),
+        }
+    }
+
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Fit with a single random intercept per group. `y` must be
+    /// non-negative counts.
+    pub fn fit_random_intercept(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+    ) -> Result<GlmmResult> {
+        fit_glmm_random_intercept(
+            GlmmFamily::Poisson,
+            x,
+            y,
+            groups,
+            &self.feature_names,
+            self.max_iter,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::MixedLinearModel;
+    use super::{GlmmBinomial, GlmmPoisson, MixedLinearModel};
+
+    /// Minimal deterministic xorshift64 PRNG, used only so the GLMM
+    /// recovery tests below don't need a `rand` dependency.
+    struct Xorshift64(u64);
+    impl Xorshift64 {
+        fn next_u01(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn standard_normal(&mut self) -> f64 {
+            let u1 = self.next_u01().max(1e-12);
+            let u2 = self.next_u01();
+            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+        }
+    }
 
     #[test]
     fn estimates_random_intercepts() {
@@ -865,5 +1262,97 @@ mod tests {
         assert!(fit.variance_components.var_slope.is_some());
         assert!(fit.random_slopes.contains_key(&1));
         assert!(fit.random_slopes.contains_key(&2));
+    }
+
+    #[test]
+    fn glmm_binomial_recovers_true_parameters() {
+        // q=40 groups x n_i=25 obs; true intercept=0.3, slope=0.8, sigma_b=0.5
+        // on the logit scale. No closed-form/statsmodels comparison exists
+        // for GLMM (see module docs), so this checks PQL parameter recovery
+        // against the simulation's ground truth instead.
+        let mut rng = Xorshift64(0x5eed_1234_dead_beef);
+        let q = 40;
+        let n_i = 25;
+        let true_beta0 = 0.3;
+        let true_beta1 = 0.8;
+        let true_sigma_b = 0.5;
+
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        let mut groups = Vec::new();
+        for g in 0..q {
+            let b_i = true_sigma_b * rng.standard_normal();
+            for _ in 0..n_i {
+                let xi = rng.standard_normal();
+                let eta = true_beta0 + true_beta1 * xi + b_i;
+                let mu = 1.0 / (1.0 + (-eta).exp());
+                let yi = if rng.next_u01() < mu { 1.0 } else { 0.0 };
+                x.push(vec![xi]);
+                y.push(yi);
+                groups.push(g);
+            }
+        }
+
+        let fit = GlmmBinomial::new()
+            .max_iter(25)
+            .fit_random_intercept(&x, &y, &groups)
+            .expect("GLMM binomial fit failed");
+
+        assert_eq!(fit.group_count, q);
+        assert!((fit.coefficients[0] - true_beta0).abs() < 0.2);
+        assert!((fit.coefficients[1] - true_beta1).abs() < 0.2);
+        assert!((fit.variance_random.sqrt() - true_sigma_b).abs() < 0.3);
+        for se in &fit.std_errors {
+            assert!(*se > 0.0 && se.is_finite());
+        }
+    }
+
+    #[test]
+    fn glmm_poisson_recovers_true_parameters() {
+        let mut rng = Xorshift64(0x5eed_9876_cafe_babe);
+        let q = 40;
+        let n_i = 25;
+        let true_beta0 = 0.5;
+        let true_beta1 = 0.4;
+        let true_sigma_b = 0.3;
+
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        let mut groups = Vec::new();
+        for g in 0..q {
+            let b_i = true_sigma_b * rng.standard_normal();
+            for _ in 0..n_i {
+                let xi = rng.standard_normal() * 0.5;
+                let eta = true_beta0 + true_beta1 * xi + b_i;
+                let mu = eta.exp();
+                // Poisson draw via inverse-CDF (Knuth's method is overkill
+                // at these small means; this direct CDF walk is adequate).
+                let u = rng.next_u01();
+                let mut cum = (-mu).exp();
+                let mut k = 0.0_f64;
+                let mut prob = cum;
+                while cum < u && k < 200.0 {
+                    k += 1.0;
+                    prob *= mu / k;
+                    cum += prob;
+                }
+                x.push(vec![xi]);
+                y.push(k);
+                groups.push(g);
+            }
+        }
+
+        let fit = GlmmPoisson::new()
+            .max_iter(25)
+            .fit_random_intercept(&x, &y, &groups)
+            .expect("GLMM Poisson fit failed");
+
+        assert_eq!(fit.group_count, q);
+        assert!((fit.coefficients[0] - true_beta0).abs() < 0.2);
+        assert!((fit.coefficients[1] - true_beta1).abs() < 0.2);
+        assert!((fit.variance_random.sqrt() - true_sigma_b).abs() < 0.3);
+        for se in &fit.std_errors {
+            assert!(*se > 0.0 && se.is_finite());
+        }
     }
 }

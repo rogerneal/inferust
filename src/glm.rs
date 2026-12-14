@@ -2206,6 +2206,468 @@ fn inverse_gaussian_deviance(y: &[f64], fitted: &[f64]) -> f64 {
         .sum()
 }
 
+/// Tweedie regression result: compound Poisson-Gamma-style outcomes with
+/// variance `V(μ) = μ^p` for a fixed power `p` (typically `1 < p < 2`),
+/// matching `statsmodels.GLM(y, X, family=sm.families.Tweedie(var_power=p)).fit()`
+/// with the (default) log link.
+#[derive(Debug, Clone)]
+pub struct TweedieResult {
+    pub coefficients: Vec<f64>,
+    pub std_errors: Vec<f64>,
+    pub z_statistics: Vec<f64>,
+    pub p_values: Vec<f64>,
+    pub covariance_matrix: Vec<Vec<f64>>,
+    pub fitted_values: Vec<f64>,
+    /// Saddlepoint (Dunn–Smyth) approximation to the Tweedie log-likelihood;
+    /// exact only at `var_power` in `{1, 2, 3}` (quasi-Poisson, Gamma,
+    /// inverse-Gaussian). Used only for AIC/BIC/LRT, which are approximate
+    /// for other powers, matching common Tweedie GLM practice.
+    pub log_likelihood: f64,
+    pub null_log_likelihood: f64,
+    pub pseudo_r_squared: f64,
+    pub deviance: f64,
+    pub pearson_chi_squared: f64,
+    /// Moment (Pearson chi-squared / df_resid) estimate of the dispersion.
+    pub dispersion: f64,
+    pub aic: f64,
+    pub bic: f64,
+    pub n: usize,
+    pub k: usize,
+    pub feature_names: Vec<String>,
+    var_power: f64,
+    observed: Vec<f64>,
+    design_matrix: Vec<Vec<f64>>,
+    iterations: usize,
+}
+
+impl TweedieResult {
+    /// Variance power `p` the model was fit with.
+    pub fn var_power(&self) -> f64 {
+        self.var_power
+    }
+
+    /// Response, Pearson, and deviance residuals.
+    pub fn residuals(&self) -> GlmResiduals {
+        let response: Vec<f64> = self
+            .observed
+            .iter()
+            .zip(self.fitted_values.iter())
+            .map(|(y, mu)| y - mu)
+            .collect();
+        let pearson: Vec<f64> = self
+            .observed
+            .iter()
+            .zip(self.fitted_values.iter())
+            .map(|(y, mu)| (y - mu) / mu.max(1e-12).powf(self.var_power / 2.0))
+            .collect();
+        let deviance: Vec<f64> = self
+            .observed
+            .iter()
+            .zip(self.fitted_values.iter())
+            .map(|(y, mu)| {
+                let d = tweedie_unit_deviance(*y, *mu, self.var_power);
+                (2.0 * d).sqrt().copysign(y - mu)
+            })
+            .collect();
+        GlmResiduals {
+            response,
+            pearson,
+            deviance,
+        }
+    }
+
+    /// Null model deviance against a saturated model.
+    pub fn null_deviance(&self) -> f64 {
+        let mean = self.observed.iter().sum::<f64>() / self.n as f64;
+        tweedie_deviance(&self.observed, &vec![mean; self.n], self.var_power)
+    }
+
+    /// Likelihood-ratio test against the intercept-only model.
+    pub fn likelihood_ratio_test(&self) -> Result<LikelihoodRatioTest> {
+        likelihood_ratio_test(self.log_likelihood, self.null_log_likelihood, self.k)
+    }
+
+    /// Mean confidence intervals for raw X rows, without the intercept column.
+    pub fn predict_mean_intervals(
+        &self,
+        x: &[Vec<f64>],
+        alpha: f64,
+    ) -> Result<Vec<PredictionInterval>> {
+        validate_prediction_rows(x, &self.coefficients, &self.feature_names)?;
+        let design = build_prediction_design(x, &self.feature_names);
+        tweedie_prediction_intervals(&design, &self.coefficients, &self.covariance_matrix, alpha)
+    }
+
+    /// Fitted mean confidence intervals for the training rows.
+    pub fn fitted_mean_intervals(&self, alpha: f64) -> Result<Vec<PredictionInterval>> {
+        tweedie_prediction_intervals(
+            &self.design_matrix,
+            &self.coefficients,
+            &self.covariance_matrix,
+            alpha,
+        )
+    }
+
+    /// Number of IRLS iterations used to fit the model.
+    pub fn iterations(&self) -> usize {
+        self.iterations
+    }
+}
+
+/// Tweedie regression builder, for right-skewed non-negative outcomes with
+/// a point mass at zero (e.g. insurance claims, rainfall) — closing a gap
+/// against `anofox-regression`'s Tweedie GLM. Uses the log link (the only
+/// link exposed, matching the common `statsmodels` usage pattern).
+pub struct Tweedie {
+    feature_names: Vec<String>,
+    add_intercept: bool,
+    max_iter: usize,
+    tolerance: f64,
+    var_power: f64,
+    covariance: CovType,
+}
+
+impl Default for Tweedie {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tweedie {
+    /// Create a new Tweedie regression builder with `var_power = 1.5`
+    /// (compound Poisson-Gamma), matching `sm.families.Tweedie()`'s default.
+    pub fn new() -> Self {
+        Self {
+            feature_names: Vec::new(),
+            add_intercept: true,
+            max_iter: 100,
+            tolerance: 1e-8,
+            var_power: 1.5,
+            covariance: CovType::Nonrobust,
+        }
+    }
+
+    /// Set human-readable names for predictor columns.
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    /// Fit without an intercept.
+    pub fn no_intercept(mut self) -> Self {
+        self.add_intercept = false;
+        self
+    }
+
+    /// Set maximum IRLS iterations.
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Set convergence tolerance on the largest coefficient update.
+    pub fn tolerance(mut self, tolerance: f64) -> Self {
+        self.tolerance = tolerance;
+        self
+    }
+
+    /// Set the variance power `p` in `V(μ) = μ^p`. Must satisfy `p > 1`
+    /// (and not equal `2`, which is handled fine numerically but is
+    /// better fit with [`Gamma`]).
+    pub fn with_var_power(mut self, var_power: f64) -> Self {
+        self.var_power = var_power;
+        self
+    }
+
+    /// Use a sandwich covariance estimator for standard errors.
+    pub fn with_covariance(mut self, covariance: CovType) -> Self {
+        self.covariance = covariance;
+        self
+    }
+
+    /// HC1 robust standard errors.
+    pub fn robust(mut self) -> Self {
+        self.covariance = CovType::Hc1;
+        self
+    }
+
+    /// One-way cluster-robust standard errors.
+    pub fn cluster_robust(mut self, groups: Vec<usize>) -> Self {
+        self.covariance = CovType::Cluster { groups };
+        self
+    }
+
+    /// Fit a Tweedie regression model (log link) using IRLS (Fisher
+    /// scoring), matching
+    /// `statsmodels.GLM(y, X, family=sm.families.Tweedie(var_power=p)).fit()`.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<TweedieResult> {
+        let n = y.len();
+        if n < 2 {
+            return Err(InferustError::InsufficientData { needed: 2, got: n });
+        }
+        if x.len() != n {
+            return Err(InferustError::DimensionMismatch {
+                x_rows: x.len(),
+                y_len: n,
+            });
+        }
+        if self.var_power <= 1.0 {
+            return Err(InferustError::InvalidInput(
+                "Tweedie var_power must be greater than 1".into(),
+            ));
+        }
+        if let Some(value) = y.iter().find(|value| **value < 0.0 || !value.is_finite()) {
+            return Err(InferustError::InvalidInput(format!(
+                "Tweedie regression requires finite, non-negative y values, got {value}"
+            )));
+        }
+
+        let p = x[0].len();
+        let ncols = if self.add_intercept { p + 1 } else { p };
+        if n <= ncols {
+            return Err(InferustError::InsufficientData {
+                needed: ncols + 1,
+                got: n,
+            });
+        }
+
+        let mut design = Vec::with_capacity(n * ncols);
+        for row in x {
+            if row.len() != p {
+                return Err(InferustError::InvalidInput(
+                    "all rows in X must have the same length".into(),
+                ));
+            }
+            if self.add_intercept {
+                design.push(1.0);
+            }
+            design.extend_from_slice(row);
+        }
+
+        let x_mat = DMatrix::from_row_slice(n, ncols, &design);
+        let y_mean = (y.iter().sum::<f64>() / n as f64).max(1e-6);
+        let var_power = self.var_power;
+
+        let mut eta: Vec<f64> = y
+            .iter()
+            .map(|&yi| ((yi + y_mean) / 2.0).max(1e-6).ln())
+            .collect();
+        let mut beta = DVector::zeros(ncols);
+        let mut converged = false;
+        let mut iterations = 0;
+
+        for iter in 0..self.max_iter {
+            iterations = iter + 1;
+            let mut w = vec![0.0; n];
+            let mut z = vec![0.0; n];
+            for i in 0..n {
+                let mu_i = eta[i].clamp(-700.0, 700.0).exp().max(1e-8);
+                // Log link: dmu/deta = mu, so weight = mu^2 / V(mu) = mu^(2-p).
+                w[i] = mu_i.powf(2.0 - var_power);
+                z[i] = eta[i] + (y[i] - mu_i) / mu_i;
+            }
+
+            let new_beta = irls_weighted_solve(&x_mat, &w, &z)?;
+            let max_delta = (&new_beta - &beta)
+                .iter()
+                .map(|v| v.abs())
+                .fold(0.0_f64, f64::max);
+            beta = new_beta;
+            eta = (&x_mat * &beta).iter().cloned().collect();
+            if max_delta < self.tolerance {
+                converged = true;
+                break;
+            }
+        }
+
+        if !converged {
+            return Err(InferustError::InvalidInput(format!(
+                "Tweedie regression failed to converge in {} iterations",
+                self.max_iter
+            )));
+        }
+
+        let fitted_values: Vec<f64> = eta
+            .iter()
+            .map(|&e| e.clamp(-700.0, 700.0).exp().max(1e-12))
+            .collect();
+
+        let w_final: Vec<f64> = fitted_values
+            .iter()
+            .map(|mu| mu.powf(2.0 - var_power))
+            .collect();
+        let xtwx = accumulate_xtwx(&x_mat, &w_final, ncols);
+
+        let pearson_chi_squared: f64 = y
+            .iter()
+            .zip(fitted_values.iter())
+            .map(|(yi, mui)| (yi - mui).powi(2) / mui.powf(var_power).max(1e-24))
+            .sum();
+        let df_resid = (n - ncols) as f64;
+        let dispersion = (pearson_chi_squared / df_resid).max(1e-12);
+
+        let cov_unscaled = xtwx.try_inverse().ok_or(InferustError::SingularMatrix)?;
+        let cov = if matches!(self.covariance, CovType::Nonrobust) {
+            &cov_unscaled * dispersion
+        } else {
+            let factors: Vec<f64> = y
+                .iter()
+                .zip(fitted_values.iter())
+                .map(|(yi, mui)| (yi - mui) / mui.powf(var_power))
+                .collect();
+            let scores = score_rows(&x_mat, &factors);
+            let leverages = glm_leverages(&x_mat, &cov_unscaled, &w_final);
+            sandwich_from_scores(&cov_unscaled, &scores, Some(&leverages), &self.covariance)?
+        };
+        let covariance_matrix: Vec<Vec<f64>> = (0..ncols)
+            .map(|i| (0..ncols).map(|j| cov[(i, j)]).collect())
+            .collect();
+        let design_matrix: Vec<Vec<f64>> = (0..n)
+            .map(|i| (0..ncols).map(|j| x_mat[(i, j)]).collect())
+            .collect();
+        let coefficients: Vec<f64> = beta.iter().cloned().collect();
+        let std_errors: Vec<f64> = (0..ncols).map(|i| covariance_matrix[i][i].sqrt()).collect();
+        let z_statistics: Vec<f64> = coefficients
+            .iter()
+            .zip(std_errors.iter())
+            .map(|(coef, se)| coef / se)
+            .collect();
+        let normal = Normal::new(0.0, 1.0)
+            .map_err(|_| InferustError::InvalidInput("invalid normal distribution".into()))?;
+        let p_values = z_statistics
+            .iter()
+            .map(|z| 2.0 * (1.0 - normal.cdf(z.abs())))
+            .collect::<Vec<_>>();
+
+        let log_likelihood = tweedie_log_likelihood(y, &fitted_values, dispersion, var_power);
+        let null_fitted = vec![y_mean; n];
+        let null_log_likelihood = tweedie_log_likelihood(y, &null_fitted, dispersion, var_power);
+        let pseudo_r_squared = 1.0 - log_likelihood / null_log_likelihood;
+        let deviance = tweedie_deviance(y, &fitted_values, var_power);
+        let n_params = ncols as f64;
+        let aic = -2.0 * log_likelihood + 2.0 * n_params;
+        let bic = -2.0 * log_likelihood + n_params * (n as f64).ln();
+
+        let mut feature_names = Vec::with_capacity(ncols);
+        if self.add_intercept {
+            feature_names.push("const".to_string());
+        }
+        if self.feature_names.is_empty() {
+            for i in 0..(ncols - usize::from(self.add_intercept)) {
+                feature_names.push(format!("x{}", i + 1));
+            }
+        } else {
+            feature_names.extend(self.feature_names.iter().cloned());
+        }
+
+        Ok(TweedieResult {
+            coefficients,
+            std_errors,
+            z_statistics,
+            p_values,
+            covariance_matrix,
+            fitted_values,
+            log_likelihood,
+            null_log_likelihood,
+            pseudo_r_squared,
+            deviance,
+            pearson_chi_squared,
+            dispersion,
+            aic,
+            bic,
+            n,
+            k: ncols,
+            feature_names,
+            var_power,
+            observed: y.to_vec(),
+            design_matrix,
+            iterations,
+        })
+    }
+}
+
+/// Unit deviance term `d(y, mu)` for variance power `p`, handling the
+/// `p == 1` (Poisson) and `p == 2` (Gamma) special cases separately since
+/// the general formula has a removable singularity there.
+fn tweedie_unit_deviance(y: f64, mu: f64, p: f64) -> f64 {
+    let mu = mu.max(1e-12);
+    if (p - 1.0).abs() < 1e-9 {
+        let y_safe = y.max(1e-12);
+        y * (y_safe / mu).ln() - (y - mu)
+    } else if (p - 2.0).abs() < 1e-9 {
+        let y_safe = y.max(1e-12);
+        (y - mu) / mu - (y_safe / mu).ln()
+    } else {
+        let term1 = y.max(0.0).powf(2.0 - p) / ((1.0 - p) * (2.0 - p));
+        let term2 = y * mu.powf(1.0 - p) / (1.0 - p);
+        let term3 = mu.powf(2.0 - p) / (2.0 - p);
+        term1 - term2 + term3
+    }
+}
+
+fn tweedie_deviance(y: &[f64], fitted: &[f64], p: f64) -> f64 {
+    2.0 * y
+        .iter()
+        .zip(fitted.iter())
+        .map(|(yi, mui)| tweedie_unit_deviance(*yi, *mui, p))
+        .sum::<f64>()
+}
+
+/// Dunn–Smyth saddlepoint approximation to the Tweedie log-density, used
+/// for AIC/BIC/LRT since the exact density has no closed form for
+/// non-integer `1 < p < 2`. Exact (up to the usual saddlepoint error) for
+/// strictly positive `y`; the `y == 0` mass point uses the exact
+/// zero-probability of the compound Poisson-Gamma representation.
+fn tweedie_log_likelihood(y: &[f64], fitted: &[f64], dispersion: f64, p: f64) -> f64 {
+    let phi = dispersion.max(1e-12);
+    y.iter()
+        .zip(fitted.iter())
+        .map(|(yi, mui)| {
+            let mu = mui.max(1e-12);
+            if *yi <= 0.0 {
+                -mu.powf(2.0 - p) / (phi * (2.0 - p))
+            } else {
+                let d = tweedie_unit_deviance(*yi, mu, p);
+                -0.5 * (2.0 * std::f64::consts::PI * phi * yi.powf(p)).ln() - d / (2.0 * phi)
+            }
+        })
+        .sum()
+}
+
+fn tweedie_prediction_intervals(
+    design: &[Vec<f64>],
+    coefficients: &[f64],
+    covariance_matrix: &[Vec<f64>],
+    alpha: f64,
+) -> Result<Vec<PredictionInterval>> {
+    if !(0.0..1.0).contains(&alpha) {
+        return Err(InferustError::InvalidInput(
+            "alpha must be between 0 and 1".into(),
+        ));
+    }
+    let normal = Normal::new(0.0, 1.0)
+        .map_err(|_| InferustError::InvalidInput("invalid normal distribution".into()))?;
+    let critical = normal.inverse_cdf(1.0 - alpha / 2.0);
+    Ok(design
+        .iter()
+        .map(|row| {
+            let eta = row
+                .iter()
+                .zip(coefficients.iter())
+                .map(|(xij, coef)| xij * coef)
+                .sum::<f64>();
+            let se_eta = quadratic_form(row, covariance_matrix).max(0.0).sqrt();
+            let raw_low = (eta - critical * se_eta).clamp(-700.0, 700.0).exp();
+            let raw_high = (eta + critical * se_eta).clamp(-700.0, 700.0).exp();
+            PredictionInterval {
+                mean: eta.clamp(-700.0, 700.0).exp(),
+                lower: raw_low.min(raw_high),
+                upper: raw_low.max(raw_high),
+            }
+        })
+        .collect())
+}
+
 fn quadratic_form(vector: &[f64], matrix: &[Vec<f64>]) -> f64 {
     vector
         .iter()

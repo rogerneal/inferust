@@ -2,6 +2,42 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.21.0] - 2026-12-14
+
+### Added
+
+Python bindings for the two new estimator families below (`inferust` 0.9.7):
+`Tweedie`/`TweedieResult`, `GlmmBinomial`/`GlmmPoisson`/`GlmmResult`.
+
+## [0.9.7] - 2026-12-14
+
+### Added
+
+Two new estimator families, closing the two biggest gaps identified against
+competing Rust crates and `statsmodels`:
+
+- **`glm::Tweedie`**: a Tweedie GLM (log link, configurable variance power
+  `p`, default 1.5) for right-skewed non-negative outcomes with a point mass
+  at zero (insurance claims, rainfall, ...). Closes the gap against
+  `anofox-regression`, which has Tweedie but was otherwise inferust's
+  closest Rust competitor. Verified against a new statsmodels reference
+  fixture (`tweedie_glm`, including a dataset with an exact zero) to 1e-5 on
+  coefficients/standard errors and 1e-4 on deviance/dispersion. Log-likelihood
+  (and the AIC/BIC/LRT derived from it) use the standard Dunn–Smyth
+  saddlepoint approximation, since the exact Tweedie density has no closed
+  form for non-integer `1 < p < 2`.
+
+- **`mixed::GlmmBinomial`** / **`mixed::GlmmPoisson`**: random-intercept
+  GLMMs (logistic-normal and Poisson-normal), fit by penalized
+  quasi-likelihood (Breslow & Clayton 1993). Closes a gap against
+  `statsmodels`, which has no GLMM at all (only a variational-Bayes
+  approximation with a different estimand), and matches the model class the
+  `glmm` Rust crate and R's `lme4::glmer` cover. No exact reference
+  implementation exists to pin against, so these are validated by parameter
+  recovery on simulated data instead (true fixed effects and random-intercept
+  variance recovered to within 0.2 and 0.3 respectively over 1,000
+  observations across 40 groups).
+
 ## Python package [0.20.0] - 2026-12-14
 
 ### Added

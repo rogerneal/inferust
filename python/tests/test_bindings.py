@@ -59,6 +59,26 @@ def test_gamma_and_inverse_gaussian():
         assert result.dispersion > 0
 
 
+def test_tweedie():
+    x = [[float(i) * 0.1] for i in range(1, 60)]
+    y = [max(math.exp(0.5 + 0.3 * xi[0]) * (1.0 + 0.2 * math.sin(i)), 0.0) for i, xi in enumerate(x)]
+    result = inferust.Tweedie(var_power=1.5).fit(x, y)
+    assert _all_finite(result.coefficients)
+    assert result.dispersion > 0
+    assert result.var_power == 1.5
+
+    residuals = result.residuals()
+    assert len(residuals.response) == len(y)
+
+    lrt = result.likelihood_ratio_test()
+    assert 0.0 <= lrt.p_value <= 1.0
+
+    intervals = result.fitted_mean_intervals(0.05)
+    assert len(intervals) == len(y)
+    for interval in intervals:
+        assert interval.lower <= interval.mean <= interval.upper
+
+
 def test_multinomial_and_ordered_logit():
     x = [[float(i)] for i in range(1, 11)]
     class_y = [i % 3 for i in range(1, 11)]
@@ -105,6 +125,36 @@ def test_mixed_and_gee():
     bin_y = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
     gee = inferust.Gee(family="binomial").fit(x, bin_y, groups)
     assert _all_finite(gee.coefficients)
+
+
+def test_glmm():
+    # Deterministic sine/cosine-based synthetic data (no RNG dependency),
+    # closing a gap neither statsmodels (no GLMM) nor most Rust crates other
+    # than `glmm` cover.
+    groups = []
+    x = []
+    y_bin = []
+    y_count = []
+    for g in range(20):
+        b = 0.4 * math.sin(g * 0.7)
+        for j in range(15):
+            xi = math.sin(j * 0.5 + g)
+            eta = 0.2 + 0.6 * xi + b
+            mu = 1.0 / (1.0 + math.exp(-eta))
+            x.append([xi])
+            y_bin.append(1.0 if (j * 7 + g * 3) % 10 < mu * 10 else 0.0)
+            y_count.append(float((j + g) % 4))
+            groups.append(g)
+
+    glmm_bin = inferust.GlmmBinomial().fit_random_intercept(x, y_bin, groups)
+    assert _all_finite(glmm_bin.coefficients)
+    assert glmm_bin.group_count == 20
+    assert glmm_bin.variance_random >= 0.0
+    assert isinstance(glmm_bin.random_intercepts, dict)
+
+    glmm_pois = inferust.GlmmPoisson().fit_random_intercept(x, y_count, groups)
+    assert _all_finite(glmm_pois.coefficients)
+    assert glmm_pois.group_count == 20
 
 
 def test_arima_and_var():
