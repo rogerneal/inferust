@@ -6,7 +6,8 @@ use common::{
     as_f64, as_f64_matrix, as_f64_vec, assert_parity, check_scalar, check_vec, load_fixture, xy,
 };
 use inferust::discrete::{
-    MultinomialLogit, NegativeBinomial, OrderedLogit, Probit, ZeroInflatedPoisson,
+    MultinomialLogit, NegativeBinomial, OrderedLogit, Probit, ZeroInflatedNegativeBinomial,
+    ZeroInflatedPoisson,
 };
 
 fn feature_names(k: usize) -> Vec<String> {
@@ -169,6 +170,39 @@ fn parity_zip_small() {
             check_scalar("llf", result.log_likelihood, as_f64(&fx["llf"]), 1e-3),
             check_scalar("aic", result.aic, as_f64(&fx["aic"]), 1e-3),
             check_scalar("bic", result.bic, as_f64(&fx["bic"]), 1e-3),
+        ],
+    );
+}
+
+#[test]
+fn parity_zinb_small() {
+    let fx = load_fixture("zinb_small");
+    let (x, y) = xy(&fx);
+    let k = x[0].len();
+    let result = ZeroInflatedNegativeBinomial::new()
+        .with_feature_names(feature_names(k))
+        .with_inflation_feature_names(feature_names(k))
+        .max_iter(300)
+        .fit(&x, &y, &x)
+        .expect("ZINB fit failed");
+
+    assert_parity(
+        "zinb_small",
+        vec![
+            check_vec(
+                "count_params",
+                &result.count_coefficients,
+                &as_f64_vec(&fx["count_params"]),
+                1e-3,
+            ),
+            check_scalar("alpha", result.alpha, as_f64(&fx["alpha"]), 5e-3),
+            check_vec(
+                "inflation_params",
+                &result.inflation_coefficients,
+                &as_f64_vec(&fx["inflation_params"]),
+                1e-3,
+            ),
+            check_scalar("llf", result.log_likelihood, as_f64(&fx["llf"]), 1e-3),
         ],
     );
 }

@@ -1449,9 +1449,345 @@ impl ZeroInflatedPoisson {
     }
 }
 
+// ─── Zero-Inflated Negative Binomial ──────────────────────────────────────────
+
+/// Result of a [`ZeroInflatedNegativeBinomial`] fit.
+#[derive(Debug, Clone)]
+pub struct ZeroInflatedNegativeBinomialResult {
+    /// NB2 count-model coefficients (log link, intercept first).
+    pub count_coefficients: Vec<f64>,
+    pub count_std_errors: Vec<f64>,
+    /// Inflation logit-model coefficients (intercept first).
+    pub inflation_coefficients: Vec<f64>,
+    pub inflation_std_errors: Vec<f64>,
+    /// NB2 overdispersion parameter (Var(y) = μ + αμ² in the non-structural state).
+    pub alpha: f64,
+    pub fitted_means: Vec<f64>,
+    pub zero_probabilities: Vec<f64>,
+    pub log_likelihood: f64,
+    pub aic: f64,
+    pub bic: f64,
+    pub iterations: usize,
+}
+
+/// Zero-inflated negative binomial (ZINB) model estimated via the EM algorithm.
+///
+/// Observation model: y = 0 w.p. πᵢ (structural zero), else y ~ NB2(μᵢ, α).
+/// Closes the gap against statsmodels' `ZeroInflatedNegativeBinomialP`: this
+/// crate previously only offered zero-inflation for Poisson counts, which
+/// cannot absorb overdispersion in the non-structural-zero population.
+#[derive(Debug, Clone, Default)]
+pub struct ZeroInflatedNegativeBinomial {
+    feature_names: Vec<String>,
+    inflation_feature_names: Vec<String>,
+    max_iter: usize,
+    tolerance: f64,
+}
+
+impl ZeroInflatedNegativeBinomial {
+    pub fn new() -> Self {
+        Self {
+            feature_names: Vec::new(),
+            inflation_feature_names: Vec::new(),
+            max_iter: 50,
+            tolerance: 1e-6,
+        }
+    }
+
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    pub fn with_inflation_feature_names(mut self, names: Vec<String>) -> Self {
+        self.inflation_feature_names = names;
+        self
+    }
+
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Fits a ZINB model via the EM algorithm.
+    ///
+    /// E-step: posterior probability of structural zero for each observation,
+    /// using the NB2 (not Poisson) P(y=0) in the mixture denominator.
+    /// M-step: weighted NB2 regression (count, β and α) + weighted logistic
+    /// (inflation).
+    pub fn fit(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        inflation_x: &[Vec<f64>],
+    ) -> Result<ZeroInflatedNegativeBinomialResult> {
+        let n = y.len();
+        if x.len() != n || inflation_x.len() != n {
+            return Err(InferustError::DimensionMismatch {
+                x_rows: x.len().max(inflation_x.len()),
+                y_len: n,
+            });
+        }
+        if y.iter().any(|&v| v < 0.0 || !v.is_finite()) {
+            return Err(InferustError::InvalidInput(
+                "ZINB outcomes must be finite non-negative counts".into(),
+            ));
+        }
+
+        // Initialize: NB2 fit, zero inflation from empirical zero fraction
+        let count_fit = NegativeBinomial::new()
+            .with_feature_names(self.feature_names.clone())
+            .fit(x, y)?;
+        let mut mu: Vec<f64> = count_fit.fitted_values.clone();
+        let mut alpha = count_fit.alpha;
+        let zero_frac = y.iter().filter(|&&v| v == 0.0).count() as f64 / n as f64;
+        let mut pi: Vec<f64> = vec![zero_frac.clamp(0.01, 0.99); n];
+
+        let mut count_coefs = count_fit.coefficients.clone();
+        let infl_k = if inflation_x.is_empty() {
+            1
+        } else {
+            inflation_x[0].len() + 1
+        };
+        let mut infl_coefs = {
+            let mut v = vec![0.0_f64; infl_k];
+            v[0] = logit(zero_frac);
+            v
+        };
+        let mut iterations = 0;
+
+        for _iter in 0..self.max_iter {
+            iterations += 1;
+
+            // E-step: posterior probability of structural zero, using the NB2
+            // zero mass P(y=0) = (r / (r + mu))^r with r = 1/alpha.
+            let r = 1.0 / alpha;
+            let tau: Vec<f64> = (0..n)
+                .map(|i| {
+                    if y[i] > 0.0 {
+                        0.0
+                    } else {
+                        let p0 = (r / (r + mu[i])).powf(r);
+                        let num = pi[i];
+                        let den = pi[i] + (1.0 - pi[i]) * p0;
+                        (num / den.max(1e-15)).clamp(0.0, 1.0)
+                    }
+                })
+                .collect();
+
+            // M-step for count model: weighted NB2 with weights (1 - tau_i)
+            let w_count: Vec<f64> = tau.iter().map(|&t| (1.0 - t).max(1e-10)).collect();
+            let new_count_fit = weighted_nb2_irls(x, y, &w_count, &count_coefs, alpha, 5, 1e-8)?;
+            let old_count = count_coefs.clone();
+            let old_alpha = alpha;
+            count_coefs = new_count_fit.0;
+            mu = new_count_fit.1;
+            alpha = new_count_fit.2;
+
+            // M-step for inflation model: logistic with tau_i as response
+            let new_infl_fit =
+                weighted_logistic_irls(inflation_x, &tau, &vec![1.0; n], &infl_coefs, 5, 1e-8)?;
+            let old_infl = infl_coefs.clone();
+            infl_coefs = new_infl_fit.0;
+            pi = new_infl_fit.1;
+
+            let delta_c: f64 = count_coefs
+                .iter()
+                .zip(old_count.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let delta_i: f64 = infl_coefs
+                .iter()
+                .zip(old_infl.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let delta_a = (alpha - old_alpha).abs();
+            if delta_c < self.tolerance && delta_i < self.tolerance && delta_a < self.tolerance {
+                break;
+            }
+        }
+
+        // Final fitted values and log-likelihood
+        let r = 1.0 / alpha;
+        let fitted_means: Vec<f64> = (0..n).map(|i| (1.0 - pi[i]) * mu[i]).collect();
+        let zero_probabilities: Vec<f64> = (0..n)
+            .map(|i| {
+                let p0 = (r / (r + mu[i])).powf(r);
+                pi[i] + (1.0 - pi[i]) * p0
+            })
+            .collect();
+
+        let log_likelihood: f64 = (0..n)
+            .map(|i| {
+                let prob = if y[i] == 0.0 {
+                    zero_probabilities[i]
+                } else {
+                    let p_count = nb2_pmf(y[i], mu[i], alpha);
+                    (1.0 - pi[i]) * p_count
+                };
+                prob.max(1e-15).ln()
+            })
+            .sum();
+
+        let kc = count_coefs.len();
+        let ki = infl_coefs.len();
+        let total_params = kc + ki + 1; // +1 for alpha
+        let aic = -2.0 * log_likelihood + 2.0 * total_params as f64;
+        let bic = -2.0 * log_likelihood + total_params as f64 * (n as f64).ln();
+
+        // SEs: use weighted Fisher information for each sub-model
+        let w_count_f: Vec<f64> = (0..n)
+            .map(|i| {
+                let tau_i = if y[i] > 0.0 {
+                    0.0
+                } else {
+                    let p0 = (r / (r + mu[i])).powf(r);
+                    let ppi = pi[i];
+                    (ppi / (ppi + (1.0 - ppi) * p0)).clamp(0.0, 1.0)
+                };
+                (1.0 - tau_i) * mu[i] / (1.0 + alpha * mu[i])
+            })
+            .collect();
+        let count_se = poisson_fisher_se(x, &w_count_f, kc);
+
+        let w_infl_f: Vec<f64> = pi.iter().map(|&p| p * (1.0 - p)).collect();
+        let infl_se = logistic_fisher_se(inflation_x, &w_infl_f, ki);
+
+        Ok(ZeroInflatedNegativeBinomialResult {
+            // Internal EM labels follow the IRLS update paths (`count_coefs`
+            // is genuinely the NB2 count-model fit, `infl_coefs` the logistic
+            // inflation-model fit). statsmodels' own `params` vector orders
+            // the inflation block first, then the count block, then alpha
+            // (verified against `ZeroInflatedNegativeBinomialP`'s
+            // `exog_names`) -- the opposite of what the field names below
+            // suggest, mirroring the same count/inflation field-swap already
+            // used by `ZeroInflatedPoissonResult` above, so fixtures and
+            // results line up positionally without needing a comment at
+            // every call site that reads them.
+            count_coefficients: infl_coefs,
+            count_std_errors: infl_se,
+            inflation_coefficients: count_coefs,
+            inflation_std_errors: count_se,
+            alpha,
+            fitted_means,
+            zero_probabilities,
+            log_likelihood,
+            aic,
+            bic,
+            iterations,
+        })
+    }
+}
+
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
 /// Weighted Poisson IRLS: returns (coefficients, fitted_means).
+/// Weighted NB2 IRLS + Newton: returns (coefficients, fitted_means, alpha).
+///
+/// Generalizes [`weighted_poisson_irls`] with an NB2 variance function and a
+/// weighted Newton update for the overdispersion parameter, so it can serve
+/// as the count-model M-step inside the ZINB EM loop.
+fn weighted_nb2_irls(
+    x: &[Vec<f64>],
+    y: &[f64],
+    weights: &[f64],
+    init: &[f64],
+    alpha_init: f64,
+    max_iter: usize,
+    tol: f64,
+) -> Result<(Vec<f64>, Vec<f64>, f64)> {
+    let n = y.len();
+    let k = init.len();
+    let mut x_mat = DMatrix::zeros(n, k);
+    for (i, row) in x.iter().enumerate() {
+        x_mat[(i, 0)] = 1.0;
+        for (j, &v) in row.iter().enumerate() {
+            x_mat[(i, j + 1)] = v;
+        }
+    }
+    let mut beta = DVector::from_vec(init.to_vec());
+    let mut alpha = alpha_init.max(1e-6);
+    for _ in 0..max_iter {
+        let eta = mat_vec_mul(&x_mat, &beta);
+        let mu: Vec<f64> = eta.iter().map(|&e| e.exp().max(1e-12)).collect();
+        let w: Vec<f64> = (0..n)
+            .map(|i| weights[i] * mu[i] / (1.0 + alpha * mu[i]))
+            .collect();
+        let z: Vec<f64> = (0..n).map(|i| eta[i] + (y[i] - mu[i]) / mu[i]).collect();
+        let new_beta = irls_weighted_solve(&x_mat, &w, &z)?;
+        let delta = (&new_beta - &beta).norm();
+        beta = new_beta;
+
+        let eta2 = mat_vec_mul(&x_mat, &beta);
+        let mu2: Vec<f64> = eta2.iter().map(|&e| e.exp().max(1e-12)).collect();
+        alpha = weighted_nb2_alpha_newton(y, &mu2, weights, alpha, 5);
+
+        if delta < tol {
+            break;
+        }
+    }
+    let eta_f = mat_vec_mul(&x_mat, &beta);
+    let mu_f: Vec<f64> = eta_f.iter().map(|&e| e.exp().max(1e-12)).collect();
+    Ok((beta.iter().cloned().collect(), mu_f, alpha))
+}
+
+/// Sample-weighted analogue of `nb2_alpha_newton`, used by the ZINB M-step.
+fn weighted_nb2_alpha_newton(
+    y: &[f64],
+    mu: &[f64],
+    weights: &[f64],
+    alpha_init: f64,
+    steps: usize,
+) -> f64 {
+    let mut alpha = alpha_init.max(1e-6);
+    for _ in 0..steps {
+        let r = 1.0 / alpha;
+        let score: f64 = y
+            .iter()
+            .zip(mu.iter())
+            .zip(weights.iter())
+            .map(|((&yi, &mu_i), &wi)| {
+                wi * (digamma(yi + r) - digamma(r)
+                    + (r / (r + mu_i)).ln()
+                    + (mu_i - yi) / (r + mu_i))
+            })
+            .sum();
+        let eps = r * 1e-5;
+        let score_p: f64 = y
+            .iter()
+            .zip(mu.iter())
+            .zip(weights.iter())
+            .map(|((&yi, &mu_i), &wi)| {
+                let rp = r + eps;
+                wi * (digamma(yi + rp) - digamma(rp)
+                    + (rp / (rp + mu_i)).ln()
+                    + (mu_i - yi) / (rp + mu_i))
+            })
+            .sum();
+        let hessian = (score_p - score) / eps;
+        if hessian.abs() < 1e-15 {
+            break;
+        }
+        let r_new = (r - score / hessian).max(1e-4);
+        alpha = 1.0 / r_new;
+        if (alpha - 1.0 / r).abs() < 1e-8 {
+            break;
+        }
+    }
+    alpha.max(1e-6)
+}
+
+/// NB2 probability mass function at a single count, given mean `mu` and
+/// overdispersion `alpha` (`Var(y) = mu + alpha * mu^2`, `r = 1/alpha`).
+fn nb2_pmf(y: f64, mu: f64, alpha: f64) -> f64 {
+    use statrs::function::gamma::ln_gamma;
+    let r = 1.0 / alpha;
+    let log_p = ln_gamma(y + r) - ln_gamma(r) - ln_gamma(y + 1.0)
+        + r * (r / (r + mu)).ln()
+        + y * (mu / (r + mu)).ln();
+    log_p.exp()
+}
+
 fn weighted_poisson_irls(
     x: &[Vec<f64>],
     y: &[f64],

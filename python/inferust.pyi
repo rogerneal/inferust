@@ -304,6 +304,33 @@ class Gamma:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
     def fit(self, x: list[list[float]], y: list[float]) -> GammaResult: ...
 
+class TweedieResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    z_statistics: list[float]
+    p_values: list[float]
+    fitted_values: list[float]
+    log_likelihood: float
+    pseudo_r_squared: float
+    deviance: float
+    dispersion: float
+    aic: float
+    bic: float
+    var_power: float
+    feature_names: list[str]
+    def residuals(self) -> GlmResiduals: ...
+    def likelihood_ratio_test(self) -> LikelihoodRatioTest: ...
+    def fitted_mean_intervals(self, alpha: float) -> list[GlmPredictionInterval]: ...
+    def predict_mean_intervals(
+        self, x: list[list[float]], alpha: float
+    ) -> list[GlmPredictionInterval]: ...
+
+class Tweedie:
+    def __init__(
+        self, var_power: float = 1.5, feature_names: Optional[list[str]] = None
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> TweedieResult: ...
+
 class InverseGaussianResult:
     coefficients: list[float]
     std_errors: list[float]
@@ -394,6 +421,28 @@ class ZeroInflatedPoisson:
         self, x: list[list[float]], y: list[float], inflation_x: list[list[float]]
     ) -> ZeroInflatedPoissonResult: ...
 
+class ZeroInflatedNegativeBinomialResult:
+    count_coefficients: list[float]
+    count_std_errors: list[float]
+    inflation_coefficients: list[float]
+    inflation_std_errors: list[float]
+    alpha: float
+    fitted_means: list[float]
+    zero_probabilities: list[float]
+    log_likelihood: float
+    aic: float
+    bic: float
+
+class ZeroInflatedNegativeBinomial:
+    def __init__(
+        self,
+        feature_names: Optional[list[str]] = None,
+        inflation_feature_names: Optional[list[str]] = None,
+    ) -> None: ...
+    def fit(
+        self, x: list[list[float]], y: list[float], inflation_x: list[list[float]]
+    ) -> ZeroInflatedNegativeBinomialResult: ...
+
 class KmStep:
     time: float
     n_at_risk: int
@@ -465,6 +514,50 @@ class MixedLinear:
     def fit_random_intercept(
         self, x: list[list[float]], y: list[float], groups: list[int]
     ) -> MixedLinearResult: ...
+
+class GlmmResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    z_statistics: list[float]
+    p_values: list[float]
+    feature_names: list[str]
+    random_intercepts: dict[int, float]
+    fitted_values: list[float]
+    variance_random: float
+    group_count: int
+    iterations: int
+
+class GlmmSlopeResult:
+    coefficients: list[float]
+    std_errors: list[float]
+    z_statistics: list[float]
+    p_values: list[float]
+    feature_names: list[str]
+    random_intercepts: dict[int, float]
+    random_slopes: dict[int, float]
+    fitted_values: list[float]
+    variance_random: float
+    variance_slope: float
+    group_count: int
+    iterations: int
+
+class GlmmBinomial:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit_random_intercept(
+        self, x: list[list[float]], y: list[float], groups: list[int]
+    ) -> GlmmResult: ...
+    def fit_random_intercept_slope(
+        self, x: list[list[float]], y: list[float], groups: list[int], slope_col: int
+    ) -> GlmmSlopeResult: ...
+
+class GlmmPoisson:
+    def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit_random_intercept(
+        self, x: list[list[float]], y: list[float], groups: list[int]
+    ) -> GlmmResult: ...
+    def fit_random_intercept_slope(
+        self, x: list[list[float]], y: list[float], groups: list[int], slope_col: int
+    ) -> GlmmSlopeResult: ...
 
 class GeeResult:
     coefficients: list[float]
@@ -669,6 +762,11 @@ class DataFrame:
     def add_column(self, name: str, values: list[float]) -> None: ...
     def add_categorical_column(self, name: str, values: list[str]) -> None: ...
     def ols(self, formula: str) -> OlsResult: ...
+    def fit_ols(self, formula: str) -> "OlsFormulaFit": ...
+    def fit_logistic(self, formula: str) -> "LogisticFormulaFit": ...
+    def fit_probit(self, formula: str) -> "ProbitFormulaFit": ...
+    def fit_negative_binomial(self, formula: str) -> "NegativeBinomialFormulaFit": ...
+    def fit_glm(self, formula: str, family: str) -> "GlmFormulaFit": ...
     def glm(self, formula: str, family: str) -> object: ...
     def nrows(self) -> int: ...
     def column(self, name: str) -> list[float]: ...
@@ -690,6 +788,41 @@ class DataFrame:
     def panel_time_fe(self, formula: str, time: str) -> OlsResult: ...
     def panel_re(self, formula: str, entity: str) -> PanelReResult: ...
     def mixed(self, formula: str, group: str) -> MixedLinearResult: ...
+
+class Prediction:
+    mean: list[float]
+    se: Optional[list[float]]
+    lower: Optional[list[float]]
+    upper: Optional[list[float]]
+
+class OlsFormulaFit:
+    @property
+    def result(self) -> OlsResult: ...
+    def predict(self, frame: DataFrame) -> Prediction: ...
+    def predict_interval(self, frame: DataFrame, alpha: float) -> Prediction: ...
+
+class LogisticFormulaFit:
+    @property
+    def result(self) -> LogisticResult: ...
+    def predict(self, frame: DataFrame) -> Prediction: ...
+    def predict_interval(self, frame: DataFrame, alpha: float) -> Prediction: ...
+
+class ProbitFormulaFit:
+    @property
+    def result(self) -> ProbitResult: ...
+    def predict(self, frame: DataFrame) -> Prediction: ...
+    def predict_interval(self, frame: DataFrame, alpha: float) -> Prediction: ...
+
+class NegativeBinomialFormulaFit:
+    @property
+    def result(self) -> NegativeBinomialResult: ...
+    def predict(self, frame: DataFrame) -> Prediction: ...
+    def predict_interval(self, frame: DataFrame, alpha: float) -> Prediction: ...
+
+class GlmFormulaFit:
+    result: object
+    def predict(self, frame: DataFrame) -> Prediction: ...
+    def predict_interval(self, frame: DataFrame, alpha: float) -> Prediction: ...
 
 class QuantileRegressionResult:
     quantile: float

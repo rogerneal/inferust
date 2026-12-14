@@ -745,6 +745,65 @@ impl DataFrame {
         })
     }
 
+    /// Fit binary logistic regression and retain the formula schema for safe
+    /// predictor-only out-of-sample prediction (e.g. a new row with a
+    /// categorical level seen during fitting).
+    pub fn fit_logistic(&self, formula: &str) -> Result<FormulaFit<LogisticResult>> {
+        let schema = self.formula_schema(formula)?;
+        let d = self.design_matrices(formula)?;
+        let mut builder = Logistic::new().with_feature_names(d.predictor_names);
+        if !d.intercept {
+            builder = builder.no_intercept();
+        }
+        Ok(FormulaFit {
+            result: builder.fit(&d.x, &d.y)?,
+            schema,
+        })
+    }
+
+    /// Fit a generic GLM from a formula and family, retaining the formula
+    /// schema for safe predictor-only out-of-sample prediction.
+    pub fn fit_glm(&self, formula: &str, family: GlmFamily) -> Result<FormulaFit<GlmResult>> {
+        let schema = self.formula_schema(formula)?;
+        let d = self.design_matrices(formula)?;
+        let mut builder = Glm::new(family).with_feature_names(d.predictor_names);
+        if !d.intercept {
+            builder = builder.no_intercept();
+        }
+        Ok(FormulaFit {
+            result: builder.fit(&d.x, &d.y)?,
+            schema,
+        })
+    }
+
+    /// Fit binary probit regression and retain the formula schema for safe
+    /// predictor-only out-of-sample prediction.
+    pub fn fit_probit(&self, formula: &str) -> Result<FormulaFit<ProbitResult>> {
+        let schema = self.formula_schema(formula)?;
+        let d = self.design_matrices(formula)?;
+        let result = Probit::new()
+            .with_feature_names(d.predictor_names)
+            .max_iter(200)
+            .tolerance(1e-10)
+            .fit(&d.x, &d.y)?;
+        Ok(FormulaFit { result, schema })
+    }
+
+    /// Fit NB2 negative binomial regression and retain the formula schema
+    /// for safe predictor-only out-of-sample prediction.
+    pub fn fit_negative_binomial(
+        &self,
+        formula: &str,
+    ) -> Result<FormulaFit<NegativeBinomialResult>> {
+        let schema = self.formula_schema(formula)?;
+        let d = self.design_matrices(formula)?;
+        let result = NegativeBinomial::new()
+            .with_feature_names(d.predictor_names)
+            .max_iter(200)
+            .fit(&d.x, &d.y)?;
+        Ok(FormulaFit { result, schema })
+    }
+
     /// Fit OLS with explicit extra categorical columns (in addition to `C()` in the formula).
     pub fn ols_with_categorical(&self, formula: &str, categorical: &[&str]) -> Result<OlsResult> {
         let d = self.design_matrices_with_categorical(formula, categorical)?;
@@ -999,7 +1058,7 @@ impl DataFrame {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataFrame, Formula};
+    use super::{DataFrame, Formula, GlmFamily};
 
     fn assert_close(actual: f64, expected: f64, tolerance: f64) {
         assert!(
@@ -1356,5 +1415,97 @@ mod tests {
         assert!(re.coefficients[1].is_finite());
         let mixed = frame.mixed("y ~ x", "entity").unwrap();
         assert_eq!(mixed.group_count, 4);
+    }
+
+    #[test]
+    fn fit_ols_predicts_out_of_sample_with_categorical_schema() {
+        let train = DataFrame::new()
+            .with_column("x", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .with_column("y", vec![10.0, 12.0, 23.0, 25.0, 36.0, 38.0])
+            .unwrap()
+            .with_categorical_column("grp", vec!["a", "a", "b", "b", "c", "c"])
+            .unwrap();
+
+        let fit = train.fit_ols("y ~ x + C(grp)").expect("fit_ols failed");
+        // A new row whose `grp` level was present at fit time but a
+        // different row order than the training categories, proving the
+        // schema (not the frame's own column order) drives the encoding.
+        let new_rows = DataFrame::new()
+            .with_column("x", vec![2.5, 5.5])
+            .unwrap()
+            .with_categorical_column("grp", vec!["c", "a"])
+            .unwrap();
+        let pred = fit.predict(&new_rows).expect("predict failed");
+        assert_eq!(pred.mean.len(), 2);
+        assert!(pred.mean.iter().all(|v| v.is_finite()));
+
+        let interval = fit
+            .predict_interval(&new_rows, 0.05)
+            .expect("predict_interval failed");
+        let lower = interval.lower.expect("lower bound");
+        let upper = interval.upper.expect("upper bound");
+        for (lo, hi) in lower.iter().zip(upper.iter()) {
+            assert!(lo < hi);
+        }
+    }
+
+    #[test]
+    fn fit_logistic_and_fit_glm_predict_out_of_sample() {
+        let train = DataFrame::new()
+            .with_column("x", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+            .unwrap()
+            .with_column("y", vec![0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0])
+            .unwrap();
+
+        let logit_fit = train.fit_logistic("y ~ x").expect("fit_logistic failed");
+        let new_rows = DataFrame::new().with_column("x", vec![1.5, 7.5]).unwrap();
+        let pred = logit_fit.predict(&new_rows).expect("predict failed");
+        assert_eq!(pred.mean.len(), 2);
+        assert!(pred.mean[0] < pred.mean[1]);
+
+        let glm_fit = train
+            .fit_glm("y ~ x", GlmFamily::Binomial)
+            .expect("fit_glm failed");
+        let glm_pred = glm_fit.predict(&new_rows).expect("predict failed");
+        assert_eq!(glm_pred.mean.len(), 2);
+        assert_close(glm_pred.mean[0], pred.mean[0], 1e-10);
+    }
+
+    #[test]
+    fn fit_probit_and_fit_negative_binomial_predict_out_of_sample() {
+        let binary_train = DataFrame::new()
+            .with_column("x", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+            .unwrap()
+            .with_column("y", vec![0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0])
+            .unwrap();
+        let probit_fit = binary_train.fit_probit("y ~ x").expect("fit_probit failed");
+        let new_rows = DataFrame::new().with_column("x", vec![1.5, 7.5]).unwrap();
+        let pred = probit_fit.predict(&new_rows).expect("predict failed");
+        assert_eq!(pred.mean.len(), 2);
+        assert!(pred.mean[0] < pred.mean[1]);
+
+        let count_train = DataFrame::new()
+            .with_column("x", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0])
+            .unwrap()
+            .with_column("y", vec![0.0, 1.0, 1.0, 2.0, 3.0, 2.0, 5.0, 6.0, 7.0, 9.0])
+            .unwrap();
+        let nb_fit = count_train
+            .fit_negative_binomial("y ~ x")
+            .expect("fit_negative_binomial failed");
+        let new_count_rows = DataFrame::new().with_column("x", vec![1.0, 10.0]).unwrap();
+        let nb_pred = nb_fit.predict(&new_count_rows).expect("predict failed");
+        assert_eq!(nb_pred.mean.len(), 2);
+        assert!(nb_pred.mean[0] < nb_pred.mean[1]);
+
+        // `NegativeBinomialResult` has no covariance-based interval yet
+        // (`ModelResult::predict_interval` falls back to mean-only), so this
+        // just confirms the schema-driven `predict_interval` entry point
+        // still works end-to-end rather than asserting bounds it can't give.
+        let interval = nb_fit
+            .predict_interval(&new_count_rows, 0.05)
+            .expect("predict_interval failed");
+        assert_eq!(interval.mean.len(), 2);
+        assert!(interval.mean[0] < interval.mean[1]);
     }
 }

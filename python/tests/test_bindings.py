@@ -59,6 +59,26 @@ def test_gamma_and_inverse_gaussian():
         assert result.dispersion > 0
 
 
+def test_tweedie():
+    x = [[float(i) * 0.1] for i in range(1, 60)]
+    y = [max(math.exp(0.5 + 0.3 * xi[0]) * (1.0 + 0.2 * math.sin(i)), 0.0) for i, xi in enumerate(x)]
+    result = inferust.Tweedie(var_power=1.5).fit(x, y)
+    assert _all_finite(result.coefficients)
+    assert result.dispersion > 0
+    assert result.var_power == 1.5
+
+    residuals = result.residuals()
+    assert len(residuals.response) == len(y)
+
+    lrt = result.likelihood_ratio_test()
+    assert 0.0 <= lrt.p_value <= 1.0
+
+    intervals = result.fitted_mean_intervals(0.05)
+    assert len(intervals) == len(y)
+    for interval in intervals:
+        assert interval.lower <= interval.mean <= interval.upper
+
+
 def test_multinomial_and_ordered_logit():
     x = [[float(i)] for i in range(1, 11)]
     class_y = [i % 3 for i in range(1, 11)]
@@ -79,6 +99,22 @@ def test_zero_inflated_poisson():
     x = [[float(i % 7)] for i in range(1, len(y) + 1)]
     result = inferust.ZeroInflatedPoisson().fit(x, y, x)
     assert _all_finite(result.count_coefficients)
+
+
+def test_zero_inflated_negative_binomial():
+    # Overdispersed counts (occasional large spikes) with excess zeros --
+    # the case ZeroInflatedPoisson can't fit well since it has no separate
+    # dispersion parameter.
+    y = [0.0, 1.0, 0.0, 6.0, 0.0, 0.0, 2.0, 0.0, 8.0, 0.0] * 5
+    x = [[float(i % 7)] for i in range(1, len(y) + 1)]
+    result = inferust.ZeroInflatedNegativeBinomial().fit(x, y, x)
+    assert _all_finite(result.count_coefficients)
+    assert _all_finite(result.inflation_coefficients)
+    assert result.alpha >= 0.0
+    assert len(result.fitted_means) == len(y)
+    assert len(result.zero_probabilities) == len(y)
+    for p in result.zero_probabilities:
+        assert 0.0 <= p <= 1.0
 
 
 def test_survival():
@@ -105,6 +141,50 @@ def test_mixed_and_gee():
     bin_y = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
     gee = inferust.Gee(family="binomial").fit(x, bin_y, groups)
     assert _all_finite(gee.coefficients)
+
+
+def test_glmm():
+    # Deterministic sine/cosine-based synthetic data (no RNG dependency),
+    # closing a gap neither statsmodels (no GLMM) nor most Rust crates other
+    # than `glmm` cover.
+    groups = []
+    x = []
+    y_bin = []
+    y_count = []
+    for g in range(20):
+        b = 0.4 * math.sin(g * 0.7)
+        for j in range(15):
+            xi = math.sin(j * 0.5 + g)
+            eta = 0.2 + 0.6 * xi + b
+            mu = 1.0 / (1.0 + math.exp(-eta))
+            x.append([xi])
+            y_bin.append(1.0 if (j * 7 + g * 3) % 10 < mu * 10 else 0.0)
+            y_count.append(float((j + g) % 4))
+            groups.append(g)
+
+    glmm_bin = inferust.GlmmBinomial().fit_random_intercept(x, y_bin, groups)
+    assert _all_finite(glmm_bin.coefficients)
+    assert glmm_bin.group_count == 20
+    assert glmm_bin.variance_random >= 0.0
+    assert isinstance(glmm_bin.random_intercepts, dict)
+
+    glmm_pois = inferust.GlmmPoisson().fit_random_intercept(x, y_count, groups)
+    assert _all_finite(glmm_pois.coefficients)
+    assert glmm_pois.group_count == 20
+
+    slope_fit = inferust.GlmmBinomial().fit_random_intercept_slope(x, y_bin, groups, 0)
+    assert _all_finite(slope_fit.coefficients)
+    assert slope_fit.group_count == 20
+    assert slope_fit.variance_random >= 0.0
+    assert slope_fit.variance_slope >= 0.0
+    assert isinstance(slope_fit.random_slopes, dict)
+    assert len(slope_fit.random_slopes) == 20
+
+    slope_fit_pois = inferust.GlmmPoisson().fit_random_intercept_slope(
+        x, y_count, groups, 0
+    )
+    assert _all_finite(slope_fit_pois.coefficients)
+    assert slope_fit_pois.group_count == 20
 
 
 def test_arima_and_var():
@@ -151,6 +231,58 @@ def test_dataframe_formula():
     df2.add_column("x1", [v[0] for v in x])
     logit_result = df2.glm("y ~ x1", family="binomial")
     assert _all_finite(logit_result.coefficients)
+
+
+def test_formula_fit_out_of_sample_categorical_prediction():
+    train = inferust.DataFrame()
+    train.add_column("x", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    train.add_column("y", [10.0, 12.0, 23.0, 25.0, 36.0, 38.0])
+    train.add_categorical_column("grp", ["a", "a", "b", "b", "c", "c"])
+
+    new_rows = inferust.DataFrame()
+    new_rows.add_column("x", [2.5, 5.5])
+    new_rows.add_categorical_column("grp", ["c", "a"])
+
+    ols_fit = train.fit_ols("y ~ x + C(grp)")
+    assert _all_finite(ols_fit.result.coefficients)
+    pred = ols_fit.predict(new_rows)
+    assert len(pred.mean) == 2
+    assert _all_finite(pred.mean)
+
+    interval = ols_fit.predict_interval(new_rows, 0.05)
+    assert interval.lower is not None and interval.upper is not None
+    for lo, hi in zip(interval.lower, interval.upper):
+        assert lo < hi
+
+    bin_train = inferust.DataFrame()
+    bin_train.add_column("x", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+    bin_train.add_column("y", [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0])
+    bin_new = inferust.DataFrame()
+    bin_new.add_column("x", [1.5, 7.5])
+
+    logit_fit = bin_train.fit_logistic("y ~ x")
+    logit_pred = logit_fit.predict(bin_new)
+    assert logit_pred.mean[0] < logit_pred.mean[1]
+
+    glm_fit = bin_train.fit_glm("y ~ x", family="binomial")
+    glm_pred = glm_fit.predict(bin_new)
+    assert abs(glm_pred.mean[0] - logit_pred.mean[0]) < 1e-9
+
+    probit_fit = bin_train.fit_probit("y ~ x")
+    assert _all_finite(probit_fit.result.coefficients)
+    probit_pred = probit_fit.predict(bin_new)
+    assert probit_pred.mean[0] < probit_pred.mean[1]
+
+    count_train = inferust.DataFrame()
+    count_train.add_column("x", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0])
+    count_train.add_column("y", [0.0, 1.0, 1.0, 2.0, 3.0, 2.0, 5.0, 6.0, 7.0, 9.0])
+    count_new = inferust.DataFrame()
+    count_new.add_column("x", [1.0, 10.0])
+
+    nb_fit = count_train.fit_negative_binomial("y ~ x")
+    assert _all_finite(nb_fit.result.coefficients)
+    nb_pred = nb_fit.predict(count_new)
+    assert nb_pred.mean[0] < nb_pred.mean[1]
 
 
 def test_sarima_and_sarimax():
