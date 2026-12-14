@@ -788,22 +788,95 @@ enum GlmmFamily {
     Binomial,
     /// Canonical log link: `mu = exp(eta)`, `V(mu) = mu`.
     Poisson,
+    /// Log link (non-canonical; the canonical link for Gamma is the
+    /// reciprocal, but log keeps `mu` positive everywhere and matches
+    /// `glm::Gamma`'s default link), `mu = exp(eta)`, `V(mu) = mu^2`.
+    Gamma,
 }
 
 impl GlmmFamily {
-    fn mu_and_weight(&self, eta: f64) -> (f64, f64) {
+    /// Returns `(mu, dmu/deta)` at the given linear predictor.
+    fn mu_and_dmu_deta(&self, eta: f64) -> (f64, f64) {
         match self {
             GlmmFamily::Binomial => {
                 let mu = 1.0 / (1.0 + (-eta).clamp(-700.0, 700.0).exp());
                 let mu = mu.clamp(1e-10, 1.0 - 1e-10);
                 (mu, mu * (1.0 - mu))
             }
-            GlmmFamily::Poisson => {
+            GlmmFamily::Poisson | GlmmFamily::Gamma => {
                 let mu = eta.clamp(-700.0, 700.0).exp().max(1e-10);
                 (mu, mu)
             }
         }
     }
+
+    /// GLM variance function `V(mu)` (dispersion is treated as 1, as for
+    /// the other canonical-dispersion-free families already fit here).
+    fn variance(&self, mu: f64) -> f64 {
+        match self {
+            GlmmFamily::Binomial => mu * (1.0 - mu),
+            GlmmFamily::Poisson => mu,
+            GlmmFamily::Gamma => mu * mu,
+        }
+    }
+
+    /// Returns `(mu, dmu/deta, IRLS weight)` where the weight is the
+    /// standard GLM working weight `(dmu/deta)^2 / V(mu)`. For Binomial and
+    /// Poisson's canonical links this weight equals `dmu/deta` exactly (a
+    /// general identity for canonical links), so this is a pure
+    /// generalization, not a behavior change, for those two families; it's
+    /// needed to get the working-response correction term right for
+    /// Gamma's non-canonical log link, where the two differ.
+    fn mu_and_weight(&self, eta: f64) -> (f64, f64, f64) {
+        let (mu, dmu_deta) = self.mu_and_dmu_deta(eta);
+        let v = self.variance(mu).max(1e-12);
+        let w = (dmu_deta * dmu_deta / v).max(1e-10);
+        (mu, dmu_deta, w)
+    }
+}
+
+/// Validates that every predictor value is finite, shared by both the
+/// random-intercept-only and random-intercept-and-slope fits. Without this,
+/// a NaN/Inf in `x` silently propagates into NaN coefficients instead of a
+/// clear error.
+fn validate_glmm_predictors(x: &[Vec<f64>]) -> Result<()> {
+    for row in x {
+        if let Some(value) = row.iter().find(|value| !value.is_finite()) {
+            return Err(InferustError::InvalidInput(format!(
+                "GLMM requires finite predictor values, got {value}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the response vector against the family's support, shared by
+/// both the random-intercept-only and random-intercept-and-slope fits.
+fn validate_glmm_response(family: GlmmFamily, y: &[f64]) -> Result<()> {
+    match family {
+        GlmmFamily::Binomial => {
+            if let Some(v) = y.iter().find(|v| !(**v == 0.0 || **v == 1.0)) {
+                return Err(InferustError::InvalidInput(format!(
+                    "GLMM binomial requires 0/1 responses, got {v}"
+                )));
+            }
+        }
+        GlmmFamily::Poisson => {
+            if let Some(v) = y.iter().find(|v| **v < 0.0 || !v.is_finite()) {
+                return Err(InferustError::InvalidInput(format!(
+                    "GLMM Poisson requires finite, non-negative counts, got {v}"
+                )));
+            }
+        }
+        GlmmFamily::Gamma => {
+            if let Some(v) = y.iter().find(|v| **v <= 0.0 || !v.is_finite()) {
+                return Err(InferustError::InvalidInput(format!(
+                    "GLMM Gamma requires finite, strictly positive responses, got {v}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Result of a [`GlmmBinomial`] or [`GlmmPoisson`] random-intercept PQL fit.
@@ -873,22 +946,13 @@ fn fit_glmm_random_intercept_slope(
             y_len: n,
         });
     }
+    validate_glmm_predictors(x)?;
     if x.iter().any(|row| slope_col >= row.len()) {
         return Err(InferustError::InvalidInput(
             "slope_col out of range for x".into(),
         ));
     }
-    if family == GlmmFamily::Binomial {
-        if let Some(v) = y.iter().find(|v| !(**v == 0.0 || **v == 1.0)) {
-            return Err(InferustError::InvalidInput(format!(
-                "GLMM binomial requires 0/1 responses, got {v}"
-            )));
-        }
-    } else if let Some(v) = y.iter().find(|v| **v < 0.0 || !v.is_finite()) {
-        return Err(InferustError::InvalidInput(format!(
-            "GLMM Poisson requires finite, non-negative counts, got {v}"
-        )));
-    }
+    validate_glmm_response(family, y)?;
 
     let k = if x.is_empty() { 1 } else { x[0].len() + 1 };
     let mut x_mat = DMatrix::zeros(n, k);
@@ -939,10 +1003,9 @@ fn fit_glmm_random_intercept_slope(
         let mut w = vec![0.0_f64; n];
         let mut z = vec![0.0_f64; n];
         for i in 0..n {
-            let (mu_i, w_i) = family.mu_and_weight(eta[i]);
-            let w_i = w_i.max(1e-10);
+            let (mu_i, dmu_deta_i, w_i) = family.mu_and_weight(eta[i]);
             w[i] = w_i;
-            z[i] = eta[i] + (y[i] - mu_i) / w_i;
+            z[i] = eta[i] + (y[i] - mu_i) / dmu_deta_i;
         }
         final_w = w.clone();
 
@@ -1134,17 +1197,8 @@ fn fit_glmm_random_intercept(
             y_len: n,
         });
     }
-    if family == GlmmFamily::Binomial {
-        if let Some(v) = y.iter().find(|v| !(**v == 0.0 || **v == 1.0)) {
-            return Err(InferustError::InvalidInput(format!(
-                "GLMM binomial requires 0/1 responses, got {v}"
-            )));
-        }
-    } else if let Some(v) = y.iter().find(|v| **v < 0.0 || !v.is_finite()) {
-        return Err(InferustError::InvalidInput(format!(
-            "GLMM Poisson requires finite, non-negative counts, got {v}"
-        )));
-    }
+    validate_glmm_predictors(x)?;
+    validate_glmm_response(family, y)?;
 
     let k = if x.is_empty() { 1 } else { x[0].len() + 1 };
     let mut x_mat = DMatrix::zeros(n, k);
@@ -1188,10 +1242,9 @@ fn fit_glmm_random_intercept(
         let mut w = vec![0.0_f64; n];
         let mut z = vec![0.0_f64; n];
         for i in 0..n {
-            let (mu_i, w_i) = family.mu_and_weight(eta[i]);
-            let w_i = w_i.max(1e-10);
+            let (mu_i, dmu_deta_i, w_i) = family.mu_and_weight(eta[i]);
             w[i] = w_i;
-            z[i] = eta[i] + (y[i] - mu_i) / w_i;
+            z[i] = eta[i] + (y[i] - mu_i) / dmu_deta_i;
         }
         final_w = w.clone();
 
@@ -1485,9 +1538,83 @@ impl GlmmPoisson {
     }
 }
 
+/// Gamma GLMM (log link) with a random intercept, fit via the same PQL
+/// scheme as [`GlmmBinomial`]. See that type's docs for the method and its
+/// statsmodels/`glmm`-crate comparison; the `glmm` Rust crate covers Gamma
+/// random-intercept and random-slope models too, so this closes that
+/// remaining family gap.
+#[derive(Debug, Clone)]
+pub struct GlmmGamma {
+    max_iter: usize,
+    feature_names: Vec<String>,
+}
+
+impl Default for GlmmGamma {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GlmmGamma {
+    pub fn new() -> Self {
+        Self {
+            max_iter: 25,
+            feature_names: Vec::new(),
+        }
+    }
+
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Fit with a single random intercept per group. `y` must be strictly
+    /// positive.
+    pub fn fit_random_intercept(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+    ) -> Result<GlmmResult> {
+        fit_glmm_random_intercept(
+            GlmmFamily::Gamma,
+            x,
+            y,
+            groups,
+            &self.feature_names,
+            self.max_iter,
+        )
+    }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column. See [`GlmmBinomial::fit_random_intercept_slope`].
+    pub fn fit_random_intercept_slope(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+        slope_col: usize,
+    ) -> Result<GlmmSlopeResult> {
+        fit_glmm_random_intercept_slope(
+            GlmmFamily::Gamma,
+            x,
+            y,
+            groups,
+            slope_col,
+            &self.feature_names,
+            self.max_iter,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GlmmBinomial, GlmmPoisson, MixedLinearModel};
+    use super::{GlmmBinomial, GlmmGamma, GlmmPoisson, MixedLinearModel};
 
     /// Minimal deterministic xorshift64 PRNG, used only so the GLMM
     /// recovery tests below don't need a `rand` dependency.
@@ -1728,5 +1855,65 @@ mod tests {
         for se in &fit.std_errors {
             assert!(*se > 0.0 && se.is_finite());
         }
+    }
+
+    #[test]
+    fn glmm_gamma_recovers_true_parameters() {
+        let mut rng = Xorshift64(0x5eed_fee1_600d_f00d);
+        let q = 40;
+        let n_i = 25;
+        let true_beta0 = 0.6;
+        let true_beta1 = 0.3;
+        let true_sigma_b = 0.25;
+
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        let mut groups = Vec::new();
+        for g in 0..q {
+            let b_i = true_sigma_b * rng.standard_normal();
+            for _ in 0..n_i {
+                let xi = rng.standard_normal() * 0.3;
+                let eta = true_beta0 + true_beta1 * xi + b_i;
+                let mu = eta.exp();
+                // Erlang(shape=2, scale=mu/2): sum of two Exp(scale) draws,
+                // mean = 2*scale = mu. A simple positive-support draw with
+                // the right mean, no new RNG machinery needed.
+                let scale = mu / 2.0;
+                let e1 = -scale * rng.next_u01().max(1e-12).ln();
+                let e2 = -scale * rng.next_u01().max(1e-12).ln();
+                x.push(vec![xi]);
+                y.push(e1 + e2);
+                groups.push(g);
+            }
+        }
+
+        let fit = GlmmGamma::new()
+            .max_iter(25)
+            .fit_random_intercept(&x, &y, &groups)
+            .expect("GLMM Gamma fit failed");
+
+        assert_eq!(fit.group_count, q);
+        assert!((fit.coefficients[0] - true_beta0).abs() < 0.2);
+        assert!((fit.coefficients[1] - true_beta1).abs() < 0.2);
+        assert!((fit.variance_random.sqrt() - true_sigma_b).abs() < 0.3);
+        for se in &fit.std_errors {
+            assert!(*se > 0.0 && se.is_finite());
+        }
+    }
+
+    #[test]
+    fn glmm_rejects_non_finite_predictors() {
+        let x = vec![vec![1.0], vec![f64::NAN], vec![3.0], vec![4.0]];
+        let y = vec![0.0, 1.0, 0.0, 1.0];
+        let groups = vec![0, 0, 1, 1];
+        let err = GlmmBinomial::new()
+            .fit_random_intercept(&x, &y, &groups)
+            .unwrap_err();
+        assert!(err.to_string().contains("finite predictor values"));
+
+        let err_slope = GlmmPoisson::new()
+            .fit_random_intercept_slope(&x, &y, &groups, 0)
+            .unwrap_err();
+        assert!(err_slope.to_string().contains("finite predictor values"));
     }
 }

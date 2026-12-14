@@ -2,6 +2,59 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.23.0] - 2026-12-14
+
+### Added
+
+Python bindings for everything added in `inferust` 0.9.9 below: `GlmmGamma`
+(`fit_random_intercept`, `fit_random_intercept_slope`).
+
+### Fixed
+
+Same correctness fixes as `inferust` 0.9.9 below (`Tweedie`, GLMM, ZIP/ZINB
+input validation) — these were already enforced on the Rust side and are
+inherited automatically through the bindings.
+
+## [0.9.9] - 2026-12-14
+
+### Added
+
+- `mixed::GlmmGamma`: Gamma GLMM (log link) with a random intercept or
+  random intercept + slope, fit via the same PQL scheme as `GlmmBinomial`/
+  `GlmmPoisson`. Closes the remaining family gap against the `glmm` crate,
+  which also covers Gamma. `GlmmFamily`'s internal weight computation was
+  generalized from assuming a canonical link (true for Binomial/Poisson,
+  not for Gamma's default log link) to a correct, link-agnostic formula
+  (`mu_and_dmu_deta` + `variance` composed into the IRLS weight), with no
+  change in behavior for the existing two families.
+- README and `EXAMPLES.md`: documented `Tweedie`, `GlmmBinomial`/
+  `GlmmPoisson`/`GlmmGamma`, and `ZeroInflatedNegativeBinomial` — all three
+  were implemented in earlier releases but never had runnable examples or
+  a feature-table entry.
+
+### Fixed
+
+- `Tweedie::fit` silently returned `Ok` with `NaN` coefficients when `x`
+  contained a non-finite value; it now returns a clear `InvalidInput`
+  error, matching every other estimator's input validation.
+- `ZeroInflatedPoisson::fit` / `ZeroInflatedNegativeBinomial::fit`: a
+  mismatched `inflation_x` row count was reported as if `x` itself were
+  the wrong size (`x.len().max(inflation_x.len())` masked which input was
+  actually wrong); it now names `inflation_x` explicitly with its real
+  row count.
+- `ZeroInflatedPoisson::fit` / `ZeroInflatedNegativeBinomial::fit`: an
+  all-zero response previously failed with an opaque, implementation-
+  leaking error (`"poisson regression failed to converge"`) from an
+  internal pre-fit step; it now returns a clear, domain-specific error
+  explaining that the count and zero-inflation submodels aren't
+  separately identifiable with no positive counts.
+- `mixed`: GLMM fitting now validates that every predictor value is
+  finite before fitting, for the same reason as the `Tweedie` fix above.
+- Audited `Tweedie`, GLMM (`Binomial`/`Gamma`), and `ZeroInflatedPoisson`/
+  `ZeroInflatedNegativeBinomial` against singular/perfectly-collinear
+  designs; all already fail with a clear `singular matrix` error rather
+  than returning garbage — no change needed there.
+
 ## Python package [0.22.0] - 2026-12-14
 
 ### Added

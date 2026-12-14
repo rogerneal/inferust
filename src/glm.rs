@@ -2438,6 +2438,11 @@ impl Tweedie {
                     "all rows in X must have the same length".into(),
                 ));
             }
+            if let Some(value) = row.iter().find(|value| !value.is_finite()) {
+                return Err(InferustError::InvalidInput(format!(
+                    "Tweedie regression requires finite predictor values, got {value}"
+                )));
+            }
             if self.add_intercept {
                 design.push(1.0);
             }
@@ -2694,7 +2699,7 @@ fn binary_log_likelihood(y: &[f64], probabilities: &[f64]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gamma, GammaLink, InverseGaussian, InverseGaussianLink, Logistic};
+    use super::{Gamma, GammaLink, InverseGaussian, InverseGaussianLink, Logistic, Tweedie};
 
     fn assert_close(actual: f64, expected: f64, tolerance: f64) {
         assert!(
@@ -3517,5 +3522,17 @@ mod tests {
         );
         assert_eq!(lrt.df, result.k);
         assert!((0.0..=1.0).contains(&lrt.p_value));
+    }
+
+    #[test]
+    fn tweedie_rejects_non_finite_predictors() {
+        let x = vec![vec![1.0], vec![f64::NAN], vec![3.0], vec![4.0]];
+        let y = vec![1.0, 2.0, 0.0, 3.0];
+        let err = Tweedie::new().fit(&x, &y).unwrap_err();
+        assert!(err.to_string().contains("finite predictor values"));
+
+        let x_inf = vec![vec![1.0], vec![f64::INFINITY], vec![3.0], vec![4.0]];
+        let err_inf = Tweedie::new().fit(&x_inf, &y).unwrap_err();
+        assert!(err_inf.to_string().contains("finite predictor values"));
     }
 }

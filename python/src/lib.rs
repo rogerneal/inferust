@@ -21,7 +21,7 @@ use ::inferust::glm::{
 };
 use ::inferust::glm_family::{GlmFamily as RsGlmFamily, GlmResult as RsGlmResult};
 use ::inferust::mixed::{
-    GlmmBinomial as RsGlmmBinomial, GlmmPoisson as RsGlmmPoisson,
+    GlmmBinomial as RsGlmmBinomial, GlmmGamma as RsGlmmGamma, GlmmPoisson as RsGlmmPoisson,
     MixedLinearModel as RsMixedLinearModel,
 };
 use ::inferust::panel::PanelOls as RsPanelOls;
@@ -2327,6 +2327,61 @@ impl GlmmPoisson {
         slope_col: usize,
     ) -> PyResult<GlmmSlopeResult> {
         let mut model = RsGlmmPoisson::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept_slope(&x, &y, &groups, slope_col)
+            .map_err(to_py_err)?;
+        Ok(glmm_slope_result_from_rust(result))
+    }
+}
+
+/// Gamma GLMM (log link) with a random intercept, fit by the same PQL
+/// scheme as [`GlmmBinomial`]. `y` must be strictly positive.
+///
+/// >>> import inferust
+/// >>> model = inferust.GlmmGamma()
+/// >>> result = model.fit_random_intercept(x, y, groups)
+#[pyclass(module = "inferust")]
+struct GlmmGamma {
+    feature_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl GlmmGamma {
+    #[new]
+    #[pyo3(signature = (feature_names=None))]
+    fn new(feature_names: Option<Vec<String>>) -> Self {
+        GlmmGamma { feature_names }
+    }
+
+    fn fit_random_intercept(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+    ) -> PyResult<GlmmResult> {
+        let mut model = RsGlmmGamma::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept(&x, &y, &groups)
+            .map_err(to_py_err)?;
+        Ok(glmm_result_from_rust(result))
+    }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column. See [`GlmmBinomial::fit_random_intercept_slope`].
+    fn fit_random_intercept_slope(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+        slope_col: usize,
+    ) -> PyResult<GlmmSlopeResult> {
+        let mut model = RsGlmmGamma::new();
         if let Some(names) = &self.feature_names {
             model = model.with_feature_names(names.clone());
         }
@@ -6735,6 +6790,7 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<MixedLinearResult>()?;
     m.add_class::<GlmmBinomial>()?;
     m.add_class::<GlmmPoisson>()?;
+    m.add_class::<GlmmGamma>()?;
     m.add_class::<GlmmResult>()?;
     m.add_class::<GlmmSlopeResult>()?;
     m.add_class::<Gee>()?;
