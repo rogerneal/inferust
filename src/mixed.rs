@@ -806,7 +806,7 @@ impl GlmmFamily {
     }
 }
 
-/// Result of a [`GlmmFamily`] random-intercept PQL fit.
+/// Result of a [`GlmmBinomial`] or [`GlmmPoisson`] random-intercept PQL fit.
 #[derive(Debug, Clone)]
 pub struct GlmmResult {
     /// Fixed-effect coefficient estimates (intercept first).
