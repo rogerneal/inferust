@@ -182,6 +182,31 @@ def test_vecm_and_varmax():
     forecast = varmax.forecast([y1, y2], [[0.0], [0.0], [0.0]])
     assert len(forecast) == 2 and len(forecast[0]) == 3
 
+    history = [[y1[-1]], [y2[-1]]]
+    future_exog = [[0.0], [0.0], [0.0]]
+    with_ci = varmax.forecast_with_ci(history, future_exog, 0.05)
+    assert len(with_ci) == 2
+    for fc in with_ci:
+        assert len(fc.mean) == 3
+        assert all(se > 0.0 for se in fc.se)
+        assert all(lo < hi for lo, hi in zip(fc.lower, fc.upper))
+
+    # Exact-MLE path (`.with_ma(q)`): forecast_with_ci uses the Kalman
+    # forecast-error-variance recursion instead of the OLS companion-matrix
+    # approach above, but exposes the same Python surface.
+    y1_ma = [i + math.sin(i * 0.2) for i in range(60)]
+    y2_ma = [i * 0.5 + math.cos(i * 0.3) for i in range(60)]
+    exog_ma = [[float(i % 4)] for i in range(60)]
+    varmax_ma = inferust.Varmax(lags=1, ma_lags=1).fit([y1_ma, y2_ma], exog_ma)
+    history_ma = [[y1_ma[-1]], [y2_ma[-1]]]
+    future_exog_ma = [[0.0], [1.0], [2.0]]
+    with_ci_ma = varmax_ma.forecast_with_ci(history_ma, future_exog_ma, 0.05)
+    assert len(with_ci_ma) == 2
+    for fc in with_ci_ma:
+        assert len(fc.mean) == 3
+        assert all(se > 0.0 for se in fc.se)
+        assert all(lo < hi for lo, hi in zip(fc.lower, fc.upper))
+
 
 def test_hypothesis_tests():
     a = [1.0, 2.0, 3.0, 4.0, 5.0, 2.5, 3.5, 2.2, 3.1, 4.4]

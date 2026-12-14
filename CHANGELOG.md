@@ -2,6 +2,38 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.20.0] - 2026-12-14
+
+### Added
+
+`VarmaxResult.forecast_with_ci()` now succeeds for a model fit with
+`.with_ma(q)` (the exact-MLE path) instead of raising a `ValueError`. See
+`inferust` 0.9.6 below for the Rust-side change; this is the same fix,
+automatically available to Python since the binding is a plain delegation
+to the Rust method.
+
+## [0.9.6] - 2026-12-14
+
+### Added
+
+Closes #5: `VarmaxResult::forecast_with_ci` now supports the `.with_ma(q)`
+exact-MLE path (previously it returned `Err` for any `ma_lags > 0` model;
+only the plain OLS-fit path worked).
+
+Implemented via the standard Kalman forecast-error-variance recursion over
+the same state space the exact-MLE fit already filters through at fit time:
+`cov_{n+h|n} = T·cov_{n+h-1|n}·T' + R·Σ·R'`, seeded from the filtered state
+covariance `cov_{n|n}` at the last observation (now carried forward on
+`VarmaxResult`), with the per-variable forecast variance read off
+`Z·cov_{n+h|n}·Z'`.
+
+Verified against a new statsmodels reference fixture
+(`varmax_exact_mle_forecast_ci`, generated via `VARMAXResults.get_forecast`)
+pinning point forecasts, standard errors, and 95% intervals to 1e-3 — the
+same tolerance as the existing fitted-coefficient parity test for this
+model, despite the two implementations being independently fit (not run
+from shared parameters).
+
 ## [0.9.5] - 2026-12-13
 
 ### Fixed

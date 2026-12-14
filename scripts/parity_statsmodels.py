@@ -2898,6 +2898,69 @@ def run_varmax_exact_mle(n: int = 200, seed: int = 108) -> dict[str, Any]:
     }
 
 
+def run_varmax_exact_mle_forecast_ci(n: int = 200, seed: int = 108) -> dict[str, Any]:
+    """VARMA(1,1)+exog forecast means/intervals, pinned against statsmodels'
+    `VARMAXResults.get_forecast`.
+
+    Same DGP and fit as `run_varmax_exact_mle` (so the fitted parameters are
+    already known to agree with inferust's optimizer to ~1e-3, per
+    `parity_varmax_exact_mle`); this fixture additionally pins the
+    *forecast-error-variance* recursion (point forecast, se_mean, and the
+    95% interval) that inferust's `VarmaxResult::forecast_with_ci` computes
+    for the `.with_ma(q)` exact-MLE path via its own Kalman state-space
+    forecast recursion, independent of statsmodels' implementation.
+    """
+    from statsmodels.tsa.statespace.varmax import VARMAX
+
+    rng = _lcg(seed)
+    k = 2
+    const = np.array([0.4, -0.2])
+    beta = np.array([[0.8], [-0.5]])
+    a1 = np.array([[0.5, 0.15], [0.05, 0.35]])
+    m1 = np.array([[0.25, 0.0], [0.1, 0.2]])
+    chol = np.array([[0.7, 0.0], [0.1, 0.5]])
+    exog = np.array([[rng.standard_normal()] for _ in range(n)])
+    y = np.zeros((n, k))
+    eps = np.zeros((n, k))
+    for t in range(n):
+        z = np.array([rng.standard_normal(), rng.standard_normal()])
+        eps[t] = chol @ z
+        mean = const + beta @ exog[t]
+        if t > 0:
+            mean = mean + a1 @ y[t - 1] + m1 @ eps[t - 1]
+        y[t] = mean + eps[t]
+
+    mod = VARMAX(y, exog=exog, order=(1, 1), trend="c")
+    res = mod.fit(disp=False, maxiter=500)
+
+    steps = 6
+    future_exog = np.array([[rng.standard_normal()] for _ in range(steps)])
+    fc = res.get_forecast(steps, exog=future_exog)
+    point = fc.predicted_mean
+    ci = fc.conf_int(alpha=0.05)
+    lower = ci[:, :k]
+    upper = ci[:, k:]
+
+    return {
+        "kind": "varmax_exact_mle_forecast_ci",
+        "dataset": {
+            "n": n,
+            "k": k,
+            "k_x": 1,
+            "lags": 1,
+            "ma_lags": 1,
+            "series": [_to_list(y[:, i]) for i in range(k)],
+            "exog": _matrix(exog),
+        },
+        "steps": steps,
+        "future_exog": _matrix(future_exog),
+        "point": _matrix(point),
+        "se_mean": _matrix(fc.se_mean),
+        "lower": _matrix(lower),
+        "upper": _matrix(upper),
+    }
+
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _FIXTURES_ROOT = _REPO_ROOT / "tests" / "fixtures"
 _SAFE_IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]*$")
@@ -3069,6 +3132,11 @@ def main() -> None:
     emit(out, "vecm_small", run_vecm(n=80, seed=104))
     emit(out, "varmax_small", run_varmax(n=50, seed=105))
     emit(out, "varmax_exact_mle", run_varmax_exact_mle(n=200, seed=108))
+    emit(
+        out,
+        "varmax_exact_mle_forecast_ci",
+        run_varmax_exact_mle_forecast_ci(n=200, seed=108),
+    )
 
     print(f"\nstatsmodels version: {sm.__version__}")
 
