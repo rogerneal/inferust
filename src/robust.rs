@@ -6,7 +6,35 @@ use crate::regression::{OlsResult, Wls};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RobustNorm {
-    Huber { tuning: f64 },
+    Huber {
+        tuning: f64,
+    },
+    /// Tukey's bisquare (biweight) redescending M-estimator norm, matching
+    /// `statsmodels.robust.norms.TukeyBiweight` (default `tuning = 4.685`).
+    TukeyBiweight {
+        tuning: f64,
+    },
+    /// Hampel's three-part redescending M-estimator norm, matching
+    /// `statsmodels.robust.norms.Hampel` (default `a = 2.0, b = 4.0, c = 8.0`).
+    Hampel {
+        a: f64,
+        b: f64,
+        c: f64,
+    },
+}
+
+impl RobustNorm {
+    pub fn tukey_biweight() -> Self {
+        RobustNorm::TukeyBiweight { tuning: 4.685 }
+    }
+
+    pub fn hampel() -> Self {
+        RobustNorm::Hampel {
+            a: 2.0,
+            b: 4.0,
+            c: 8.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +110,7 @@ impl RobustLinearModel {
             weights = fit
                 .residuals
                 .iter()
-                .map(|resid| huber_weight(*resid / scale, self.norm))
+                .map(|resid| huber_weight(*resid / scale, self.norm).max(1e-12))
                 .collect();
             let max_change = if previous.len() == fit.coefficients.len() {
                 fit.coefficients
@@ -205,6 +233,27 @@ fn huber_psi(value: f64, norm: RobustNorm) -> f64 {
                 tuning * value.signum()
             }
         }
+        RobustNorm::TukeyBiweight { tuning } => {
+            if value.abs() <= tuning {
+                let z = value / tuning;
+                value * (1.0 - z * z).powi(2)
+            } else {
+                0.0
+            }
+        }
+        RobustNorm::Hampel { a, b, c } => {
+            let abs = value.abs();
+            let sign = value.signum();
+            if abs <= a {
+                value
+            } else if abs <= b {
+                a * sign
+            } else if abs <= c {
+                a * (c - abs) / (c - b) * sign
+            } else {
+                0.0
+            }
+        }
     }
 }
 
@@ -213,6 +262,27 @@ fn huber_psi_deriv(value: f64, norm: RobustNorm) -> f64 {
         RobustNorm::Huber { tuning } => {
             if value.abs() <= tuning {
                 1.0
+            } else {
+                0.0
+            }
+        }
+        RobustNorm::TukeyBiweight { tuning } => {
+            if value.abs() <= tuning {
+                let z = value / tuning;
+                let z2 = z * z;
+                (1.0 - z2).powi(2) - 4.0 * z2 * (1.0 - z2)
+            } else {
+                0.0
+            }
+        }
+        RobustNorm::Hampel { a, b, c } => {
+            let abs = value.abs();
+            if abs <= a {
+                1.0
+            } else if abs <= b {
+                0.0
+            } else if abs <= c {
+                -a / (c - b)
             } else {
                 0.0
             }
@@ -228,6 +298,27 @@ fn huber_weight(value: f64, norm: RobustNorm) -> f64 {
                 1.0
             } else {
                 tuning / abs
+            }
+        }
+        RobustNorm::TukeyBiweight { tuning } => {
+            if value.abs() <= tuning {
+                let z = value / tuning;
+                (1.0 - z * z).powi(2)
+            } else {
+                0.0
+            }
+        }
+        RobustNorm::Hampel { a, b, c } => {
+            let abs = value.abs();
+            if abs <= a {
+                // Also covers abs == 0 (weight 1.0), avoiding a 0/0 division.
+                1.0
+            } else if abs <= b {
+                a / abs
+            } else if abs <= c {
+                a * (c - abs) / (abs * (c - b))
+            } else {
+                0.0
             }
         }
     }

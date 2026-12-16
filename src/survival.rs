@@ -23,6 +23,7 @@
 //! ```
 
 use crate::error::{InferustError, Result};
+use nalgebra::DMatrix;
 use statrs::distribution::{ChiSquared, ContinuousCDF, Normal};
 
 // ── Kaplan-Meier ──────────────────────────────────────────────────────────────
@@ -953,9 +954,423 @@ fn sig_stars(p: f64) -> &'static str {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+// ── Parametric accelerated failure time (AFT) regression ──────────────────────
+
+/// Error distribution for [`AftRegression`], matching `lifelines`'
+/// `WeibullAFTFitter`, `LogNormalAFTFitter`, and the Weibull-with-fixed-shape-1
+/// special case used by exponential AFT models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AftDistribution {
+    /// `log(T) = Xβ + σW`, `W` standard (minimum) extreme-value distributed.
+    Weibull,
+    /// `log(T) = Xβ + σW`, `W` standard normal distributed.
+    LogNormal,
+    /// Weibull AFT with the scale `σ` fixed at 1 (constant hazard).
+    Exponential,
+}
+
+/// Fitted parametric AFT survival regression.
+#[derive(Debug, Clone)]
+pub struct AftResult {
+    pub distribution: AftDistribution,
+    pub feature_names: Vec<String>,
+    /// `[intercept, β_1, ..., β_p]` on the `log(T)` scale.
+    pub coefficients: Vec<f64>,
+    pub std_errors: Vec<f64>,
+    /// Scale parameter `σ` (fixed at 1.0 for [`AftDistribution::Exponential`]).
+    pub scale: f64,
+    /// Standard error of `log(σ)` (`None` for [`AftDistribution::Exponential`]).
+    pub log_scale_std_error: Option<f64>,
+    pub log_likelihood: f64,
+    pub n_obs: usize,
+    pub n_events: usize,
+}
+
+impl AftResult {
+    /// Predicted `log(T)` (the linear predictor `Xβ`) for new observations.
+    pub fn predict_log_time(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        let k = self.coefficients.len() - 1;
+        x.iter()
+            .map(|row| {
+                if row.len() != k {
+                    return Err(InferustError::InvalidInput(format!(
+                        "expected {k} features, got {}",
+                        row.len()
+                    )));
+                }
+                let mut mu = self.coefficients[0];
+                for (j, &v) in row.iter().enumerate() {
+                    mu += self.coefficients[j + 1] * v;
+                }
+                Ok(mu)
+            })
+            .collect()
+    }
+
+    /// Predicted median survival time `exp(Xβ)` (plus the Weibull/exponential
+    /// median correction `exp(σ·ln(ln 2))`, which is 1 at the median for
+    /// log-normal since `Φ⁻¹(0.5) = 0`).
+    pub fn predict_median_time(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        let median_shift = match self.distribution {
+            AftDistribution::Weibull | AftDistribution::Exponential => {
+                self.scale * (2.0_f64.ln()).ln()
+            }
+            AftDistribution::LogNormal => 0.0,
+        };
+        self.predict_log_time(x)
+            .map(|v| v.into_iter().map(|mu| (mu + median_shift).exp()).collect())
+    }
+
+    pub fn print_summary(&self) {
+        let dist = match self.distribution {
+            AftDistribution::Weibull => "Weibull",
+            AftDistribution::LogNormal => "LogNormal",
+            AftDistribution::Exponential => "Exponential",
+        };
+        println!("AFT Regression Results ({dist})");
+        println!("{:-<60}", "");
+        println!(
+            "No. observations: {:>10}    No. events: {:>10}",
+            self.n_obs, self.n_events
+        );
+        println!("Log-likelihood: {:.4}", self.log_likelihood);
+        println!("Scale (sigma): {:.6}", self.scale);
+        println!("{:-<60}", "");
+        println!("{:<20} {:>12} {:>12}", "", "coef", "std err");
+        let names: Vec<String> = std::iter::once("Intercept".to_string())
+            .chain(self.feature_names.iter().cloned())
+            .collect();
+        for (name, (coef, se)) in names
+            .iter()
+            .zip(self.coefficients.iter().zip(self.std_errors.iter()))
+        {
+            println!("{name:<20} {coef:>12.6} {se:>12.6}");
+        }
+    }
+}
+
+/// Parametric accelerated failure time (AFT) survival regression via maximum
+/// likelihood, matching `lifelines.WeibullAFTFitter` / `LogNormalAFTFitter`.
+///
+/// Models `log(T) = Xβ + σW` for a right-censored response, fit by
+/// quasi-Newton (BFGS) maximisation of the censored log-likelihood.
+#[derive(Debug, Clone)]
+pub struct AftRegression {
+    distribution: AftDistribution,
+    feature_names: Vec<String>,
+    max_iter: usize,
+    tolerance: f64,
+}
+
+impl AftRegression {
+    pub fn new(distribution: AftDistribution) -> Self {
+        Self {
+            distribution,
+            feature_names: Vec::new(),
+            max_iter: 200,
+            tolerance: 1e-9,
+        }
+    }
+
+    pub fn weibull() -> Self {
+        Self::new(AftDistribution::Weibull)
+    }
+
+    pub fn log_normal() -> Self {
+        Self::new(AftDistribution::LogNormal)
+    }
+
+    pub fn exponential() -> Self {
+        Self::new(AftDistribution::Exponential)
+    }
+
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    pub fn fit(&self, times: &[f64], events: &[u8], x: &[Vec<f64>]) -> Result<AftResult> {
+        let n = times.len();
+        if n == 0 || events.len() != n || x.len() != n {
+            return Err(InferustError::InvalidInput(
+                "times, events, and x must be the same non-zero length".into(),
+            ));
+        }
+        if times.iter().any(|&t| !t.is_finite() || t <= 0.0) {
+            return Err(InferustError::InvalidInput(
+                "all survival times must be strictly positive and finite".into(),
+            ));
+        }
+        if events.iter().any(|&e| e != 0 && e != 1) {
+            return Err(InferustError::InvalidInput(
+                "events must be 0 (censored) or 1 (event)".into(),
+            ));
+        }
+        let k = x[0].len();
+        if x.iter().any(|row| row.len() != k) {
+            return Err(InferustError::InvalidInput(
+                "all rows of x must have the same number of columns".into(),
+            ));
+        }
+        let names = if self.feature_names.len() == k {
+            self.feature_names.clone()
+        } else {
+            (1..=k).map(|i| format!("x{i}")).collect()
+        };
+
+        let log_t: Vec<f64> = times.iter().map(|t| t.ln()).collect();
+        let has_scale_param = !matches!(self.distribution, AftDistribution::Exponential);
+        let n_params = k + 1 + usize::from(has_scale_param);
+
+        // Initial guess: OLS of log(t) on x (ignoring censoring) for beta,
+        // residual log-std for log(sigma).
+        let mut theta = ols_init(&log_t, x, k);
+        if has_scale_param {
+            let fitted: Vec<f64> = (0..n)
+                .map(|i| {
+                    let mut mu = theta[0];
+                    for j in 0..k {
+                        mu += theta[1 + j] * x[i][j];
+                    }
+                    mu
+                })
+                .collect();
+            let resid_var = log_t
+                .iter()
+                .zip(fitted.iter())
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                / (n as f64).max(1.0);
+            theta.push(0.5 * resid_var.max(1e-6).ln());
+        }
+
+        let neg_ll = |th: &[f64]| -> f64 {
+            -aft_log_likelihood(th, &log_t, events, x, k, self.distribution)
+        };
+        let (theta_hat, neg_ll_hat) = bfgs_minimize(&neg_ll, theta, self.max_iter, self.tolerance);
+
+        let hessian = numerical_hessian(&neg_ll, &theta_hat);
+        let cov = match DMatrix::from_row_slice(n_params, n_params, &hessian).try_inverse() {
+            Some(inv) => inv,
+            None => DMatrix::from_element(n_params, n_params, f64::NAN),
+        };
+        let se: Vec<f64> = (0..n_params).map(|i| cov[(i, i)].max(0.0).sqrt()).collect();
+
+        let (coefficients, beta_se, scale, log_scale_se) = if has_scale_param {
+            let sigma = theta_hat[k + 1].exp();
+            (
+                theta_hat[..=k].to_vec(),
+                se[..=k].to_vec(),
+                sigma,
+                Some(se[k + 1]),
+            )
+        } else {
+            (theta_hat.clone(), se.clone(), 1.0, None)
+        };
+
+        Ok(AftResult {
+            distribution: self.distribution,
+            feature_names: names,
+            coefficients,
+            std_errors: beta_se,
+            scale,
+            log_scale_std_error: log_scale_se,
+            log_likelihood: -neg_ll_hat,
+            n_obs: n,
+            n_events: events.iter().filter(|&&e| e == 1).count(),
+        })
+    }
+}
+
+fn ols_init(log_t: &[f64], x: &[Vec<f64>], k: usize) -> Vec<f64> {
+    let n = log_t.len();
+    let mut xtx = DMatrix::<f64>::zeros(k + 1, k + 1);
+    let mut xty = DMatrix::<f64>::zeros(k + 1, 1);
+    for i in 0..n {
+        let mut row = vec![1.0];
+        row.extend_from_slice(&x[i]);
+        for a in 0..=k {
+            xty[(a, 0)] += row[a] * log_t[i];
+            for b in 0..=k {
+                xtx[(a, b)] += row[a] * row[b];
+            }
+        }
+    }
+    match xtx.clone().try_inverse() {
+        Some(inv) => (inv * xty).iter().copied().collect(),
+        None => {
+            let mean = log_t.iter().sum::<f64>() / n.max(1) as f64;
+            let mut v = vec![mean];
+            v.extend(vec![0.0; k]);
+            v
+        }
+    }
+}
+
+/// Censored log-likelihood for the AFT model at parameter vector
+/// `theta = [intercept, beta_1..beta_k, (log_sigma)]`.
+fn aft_log_likelihood(
+    theta: &[f64],
+    log_t: &[f64],
+    events: &[u8],
+    x: &[Vec<f64>],
+    k: usize,
+    dist: AftDistribution,
+) -> f64 {
+    let log_sigma = if matches!(dist, AftDistribution::Exponential) {
+        0.0
+    } else {
+        theta[k + 1]
+    };
+    let sigma = log_sigma.exp().max(1e-10);
+    let normal = Normal::new(0.0, 1.0).expect("standard normal");
+
+    let mut ll = 0.0;
+    for i in 0..log_t.len() {
+        let mut mu = theta[0];
+        for j in 0..k {
+            mu += theta[1 + j] * x[i][j];
+        }
+        let z = ((log_t[i] - mu) / sigma).clamp(-30.0, 30.0);
+        let d = events[i] as f64;
+        ll += match dist {
+            AftDistribution::Weibull | AftDistribution::Exponential => {
+                // Extreme-value (Gumbel-min) error: f(z) = exp(z - exp(z)).
+                d * (-log_sigma - log_t[i] + z) - z.exp()
+            }
+            AftDistribution::LogNormal => {
+                if d > 0.5 {
+                    -log_sigma - log_t[i] - 0.5 * (2.0 * std::f64::consts::PI).ln() - 0.5 * z * z
+                } else {
+                    (1.0 - normal.cdf(z)).max(1e-300).ln()
+                }
+            }
+        };
+    }
+    ll
+}
+
+fn numerical_gradient(f: &dyn Fn(&[f64]) -> f64, theta: &[f64]) -> Vec<f64> {
+    let p = theta.len();
+    let mut grad = vec![0.0; p];
+    for i in 0..p {
+        let h = 1e-6 * theta[i].abs().max(1.0);
+        let mut up = theta.to_vec();
+        let mut down = theta.to_vec();
+        up[i] += h;
+        down[i] -= h;
+        grad[i] = (f(&up) - f(&down)) / (2.0 * h);
+    }
+    grad
+}
+
+fn numerical_hessian(f: &dyn Fn(&[f64]) -> f64, theta: &[f64]) -> Vec<f64> {
+    let p = theta.len();
+    let mut hess = vec![0.0; p * p];
+    for i in 0..p {
+        let hi = 1e-4 * theta[i].abs().max(1.0);
+        let mut up = theta.to_vec();
+        let mut down = theta.to_vec();
+        up[i] += hi;
+        down[i] -= hi;
+        let g_up = numerical_gradient(f, &up);
+        let g_down = numerical_gradient(f, &down);
+        for j in 0..p {
+            hess[i * p + j] = (g_up[j] - g_down[j]) / (2.0 * hi);
+        }
+    }
+    // Symmetrize to cancel finite-difference asymmetry noise.
+    for i in 0..p {
+        for j in (i + 1)..p {
+            let avg = (hess[i * p + j] + hess[j * p + i]) / 2.0;
+            hess[i * p + j] = avg;
+            hess[j * p + i] = avg;
+        }
+    }
+    hess
+}
+
+/// Minimal BFGS quasi-Newton minimiser with a backtracking (Armijo) line
+/// search and a numerically differentiated gradient. Used for the AFT MLE,
+/// where deriving and maintaining analytic gradients per distribution would
+/// multiply the surface area without changing the fitted values.
+fn bfgs_minimize(
+    f: &dyn Fn(&[f64]) -> f64,
+    x0: Vec<f64>,
+    max_iter: usize,
+    tolerance: f64,
+) -> (Vec<f64>, f64) {
+    let p = x0.len();
+    let mut x = x0;
+    let mut fx = f(&x);
+    let mut h_inv = DMatrix::<f64>::identity(p, p);
+    let mut grad = numerical_gradient(f, &x);
+
+    for _ in 0..max_iter {
+        if grad.iter().map(|g| g * g).sum::<f64>().sqrt() < tolerance {
+            break;
+        }
+        let grad_mat = DMatrix::from_row_slice(p, 1, &grad);
+        let direction = -(&h_inv * &grad_mat);
+
+        // Backtracking line search.
+        let mut step = 1.0;
+        let dir_vec: Vec<f64> = direction.iter().copied().collect();
+        let directional_deriv: f64 = grad.iter().zip(dir_vec.iter()).map(|(g, d)| g * d).sum();
+        if directional_deriv >= 0.0 {
+            // Not a descent direction (numerical noise); reset to identity.
+            h_inv = DMatrix::<f64>::identity(p, p);
+            continue;
+        }
+        let mut new_x: Vec<f64>;
+        let mut new_fx;
+        loop {
+            new_x = x
+                .iter()
+                .zip(dir_vec.iter())
+                .map(|(xi, di)| xi + step * di)
+                .collect();
+            new_fx = f(&new_x);
+            if new_fx <= fx + 1e-4 * step * directional_deriv || step < 1e-12 {
+                break;
+            }
+            step *= 0.5;
+        }
+
+        let s: Vec<f64> = new_x.iter().zip(x.iter()).map(|(a, b)| a - b).collect();
+        let new_grad = numerical_gradient(f, &new_x);
+        let y: Vec<f64> = new_grad
+            .iter()
+            .zip(grad.iter())
+            .map(|(a, b)| a - b)
+            .collect();
+        let sy: f64 = s.iter().zip(y.iter()).map(|(a, b)| a * b).sum();
+
+        if sy.abs() > 1e-12 {
+            let s_mat = DMatrix::from_row_slice(p, 1, &s);
+            let y_mat = DMatrix::from_row_slice(p, 1, &y);
+            let rho = 1.0 / sy;
+            let identity = DMatrix::<f64>::identity(p, p);
+            let term1 = &identity - &s_mat * y_mat.transpose() * rho;
+            let term2 = &identity - &y_mat * s_mat.transpose() * rho;
+            h_inv = &term1 * &h_inv * &term2 + &s_mat * s_mat.transpose() * rho;
+        }
+
+        x = new_x;
+        fx = new_fx;
+        grad = new_grad;
+    }
+    (x, fx)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{log_rank_test, CoxPh, KaplanMeier};
+    use super::{log_rank_test, AftRegression, CoxPh, KaplanMeier};
 
     #[test]
     fn km_basic_curve() {
@@ -1016,5 +1431,62 @@ mod tests {
         let x: Vec<Vec<f64>> = (0..20).map(|i| vec![(i as f64) / 10.0]).collect();
         let cox = CoxPh::new().fit(&times, &events, &x).unwrap();
         assert!(cox.lr_statistic >= 0.0);
+    }
+
+    #[test]
+    fn aft_weibull_recovers_known_signal() {
+        // Grid with a small perturbation on every other point (perfectly
+        // noise-free data drives sigma to 0 and is numerically degenerate).
+        let n = 40;
+        let x: Vec<Vec<f64>> = (0..n).map(|i| vec![i as f64 / (n as f64 - 1.0)]).collect();
+        let times: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let wobble = if i % 2 == 0 { 0.05 } else { -0.05 };
+                (2.0 + 3.0 * row[0] + wobble).exp()
+            })
+            .collect();
+        let events = vec![1u8; n];
+        let fit = AftRegression::weibull().fit(&times, &events, &x).unwrap();
+        assert!((fit.coefficients[0] - 2.0).abs() < 0.3);
+        assert!((fit.coefficients[1] - 3.0).abs() < 0.3);
+        assert!(fit.scale > 0.0 && fit.scale.is_finite());
+        assert_eq!(fit.n_events, n);
+    }
+
+    #[test]
+    fn aft_rejects_mismatched_lengths() {
+        let times = vec![1.0, 2.0, 3.0];
+        let events = vec![1u8, 0u8];
+        let x = vec![vec![0.0], vec![1.0], vec![0.0]];
+        assert!(AftRegression::weibull().fit(&times, &events, &x).is_err());
+    }
+
+    #[test]
+    fn aft_rejects_non_positive_times() {
+        let times = vec![1.0, -2.0, 3.0];
+        let events = vec![1u8, 0u8, 1u8];
+        let x = vec![vec![0.0], vec![1.0], vec![0.0]];
+        assert!(AftRegression::weibull().fit(&times, &events, &x).is_err());
+    }
+
+    #[test]
+    fn aft_exponential_scale_is_fixed() {
+        let times = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let events = vec![1u8, 1, 0, 1, 1, 0];
+        let x = vec![
+            vec![0.0],
+            vec![1.0],
+            vec![0.0],
+            vec![1.0],
+            vec![0.0],
+            vec![1.0],
+        ];
+        let fit = AftRegression::exponential()
+            .fit(&times, &events, &x)
+            .unwrap();
+        assert_eq!(fit.scale, 1.0);
+        assert!(fit.log_scale_std_error.is_none());
     }
 }

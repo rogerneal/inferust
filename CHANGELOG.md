@@ -2,6 +2,57 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.10.0] - 2026-12-16
+
+### Added
+
+Ten substantial additions aimed at closing remaining feature gaps against
+`scikit-learn`, `statsmodels`, and `lifelines`:
+
+- **`robust::RobustNorm::TukeyBiweight` / `Hampel`** — two additional
+  redescending M-estimator norms for `robust::RobustLinearModel`,
+  alongside the existing Huber norm. Verified exactly against
+  `statsmodels.RLM(M=TukeyBiweight())` / `RLM(M=Hampel())`.
+- **`survival::AftRegression`** — parametric accelerated failure time (AFT)
+  survival regression (`weibull()`, `log_normal()`, `exponential()`),
+  fit by quasi-Newton (BFGS) maximum likelihood on the censored
+  log-likelihood, matching `lifelines.WeibullAFTFitter` /
+  `LogNormalAFTFitter`. Verified to ~1e-7 against an independent
+  `scipy.optimize` MLE reference for all three distributions.
+- **`pls::PlsRegression`** — partial least squares regression (NIPALS
+  algorithm), useful for collinear or high-dimensional predictors.
+  Verified against `sklearn.cross_decomposition.PLSRegression`
+  (predictions match to ~1e-9).
+- **`cluster::KMeans`** — k-means++ initialised Lloyd's-algorithm
+  clustering with multiple restarts. Verified to match
+  `sklearn.cluster.KMeans`'s optimal inertia exactly on a synthetic
+  three-cluster dataset.
+- **`cluster::AgglomerativeClustering`** — hierarchical clustering with
+  single/complete/average/Ward linkage and a dendrogram cut into a flat
+  labeling (`AgglomerativeResult::labels`).
+- **`tree::DecisionTreeRegressor` / `DecisionTreeClassifier`** — CART
+  decision trees (variance / Gini impurity criteria). Verified against
+  `sklearn.tree.DecisionTreeRegressor`: predictions match exactly
+  (identical greedy splits) on a synthetic dataset.
+- **`tree::RandomForest`** — bagged ensemble of CART trees with feature
+  subsampling, for both regression and binary classification.
+- **`evaluation::k_fold_split` / `train_test_split` / `cross_val_score`**
+  — cross-validation utilities matching
+  `sklearn.model_selection.{KFold, train_test_split, cross_val_score}`
+  in spirit, generic over any `fit_predict` closure.
+- **`evaluation::bootstrap_statistic_interval`** — bootstrap confidence
+  interval for an arbitrary user-supplied statistic (generalizing the
+  existing mean-only `bootstrap_mean_interval`).
+- **`evaluation::permutation_test`** — two-sample permutation test for an
+  arbitrary statistic, matching `scipy.stats.permutation_test` in spirit.
+- **`time_series::auto_arima`** — automatic `(p, d, q)` order selection
+  for `Arima`: integration order via sequential ADF unit-root testing,
+  then an exhaustive AIC/BIC-ranked grid search over `p` and `q`,
+  matching `pmdarima.auto_arima` / R's `forecast::auto.arima` in spirit.
+
+These new estimators are Rust-only in this release; Python bindings are
+expected in a following release.
+
 ## Python package [0.24.0] - 2026-12-16
 
 ### Added

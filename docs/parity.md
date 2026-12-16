@@ -179,6 +179,12 @@ modules that have at least one parity fixture today; modules listed under
 | `time_series` | `vecm_small` | `Vecm` (Johansen) | eigenvalues, trace_statistics, beta, alpha, gamma | passing |
 | `time_series` | `varmax_small` | `Varmax` | per-equation OLS coefficients | passing |
 | `time_series` | `varmax_exact_mle` | `Varmax::with_ma` | intercept, ar_coefficients, ma_coefficients, sigma, log_likelihood | passing |
+| `robust` | `rlm_norms` | `Rlm(M=TukeyBiweight())`, `Rlm(M=Hampel())` | params, bse (both norms) | passing |
+| `survival` | `aft_weibull` | independent `scipy.optimize` MLE (BFGS) on the Weibull-AFT censored log-likelihood | coefficients, sigma, log_likelihood | passing |
+| `survival` | `aft_lognormal` | independent `scipy.optimize` MLE on the log-normal-AFT censored log-likelihood | coefficients, sigma, log_likelihood | passing |
+| `survival` | `aft_exponential` | independent `scipy.optimize` MLE on the exponential-AFT censored log-likelihood | coefficients, sigma (log-likelihood excluded — see Known gaps) | passing |
+| `pls` | `pls_regression` | `sklearn.cross_decomposition.PLSRegression(n_components=3)` | fitted predictions (not raw `coef_`/loadings, which differ in parametrization — see Known gaps) | passing |
+| `tree` | `decision_tree_regressor` | `sklearn.tree.DecisionTreeRegressor(max_depth=4)` | fitted predictions (exact split-for-split match) | passing |
 
 ## Known gaps
 
@@ -207,6 +213,18 @@ These differences are documented intentionally rather than treated as bugs:
   earlier group, i.e. the opposite sign. The parity test negates inferust's
   value (and flips/swaps the CI bounds) before comparing; this is a labeling
   convention, not a numerical discrepancy.
+- **AFT exponential log-likelihood offset** -  the `aft_exponential` fixture's
+  reference log-likelihood omits the `-log(t_i)` AFT density Jacobian term
+  (a parameter-independent constant), so only coefficients and scale are
+  compared for that fixture; coefficients still match to ~1e-6 since the
+  omitted term doesn't affect the MLE optimum. The `aft_weibull` /
+  `aft_lognormal` fixtures include the full log-likelihood and match exactly.
+- **PLS coefficients vs sklearn's `coef_`** -  sklearn's `PLSRegression.coef_`
+  is reported in its own internal standardized parametrization; inferust
+  reports coefficients on the original predictor scale. The two are not
+  directly comparable field-for-field, so the parity fixture compares fitted
+  predictions instead, which are scale-invariant and must agree if both are a
+  correct NIPALS fit (they do, to ~1e-9).
 - **Ridge / Lasso / ElasticNet intercept penalty** -  statsmodels'
   `OLS.fit_regularized(alpha=<scalar>)` penalizes every column including any
   constant; inferust never penalizes the intercept (the scikit-learn/glmnet

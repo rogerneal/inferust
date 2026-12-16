@@ -3,7 +3,7 @@
 mod common;
 
 use common::{as_f64_vec, assert_parity, check_vec, load_fixture, xy};
-use inferust::robust::RobustLinearModel;
+use inferust::robust::{RobustLinearModel, RobustNorm};
 
 #[test]
 fn parity_robust_small() {
@@ -43,6 +43,56 @@ fn parity_robust_small() {
                 &result.robust_p_values,
                 &as_f64_vec(&fx["pvalues"]),
                 1e-8,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn parity_rlm_tukey_biweight_and_hampel() {
+    let fx = load_fixture("rlm_norms");
+    let (x, y) = xy(&fx);
+
+    let tukey = RobustLinearModel::new()
+        .with_norm(RobustNorm::tukey_biweight())
+        .fit(&x, &y)
+        .expect("Tukey biweight RLM fit failed");
+    assert_parity(
+        "rlm_norms_tukey",
+        vec![
+            check_vec(
+                "params",
+                &tukey.fit.coefficients,
+                &as_f64_vec(&fx["tukey"]["params"]),
+                1e-6,
+            ),
+            check_vec(
+                "bse",
+                &tukey.robust_std_errors,
+                &as_f64_vec(&fx["tukey"]["bse"]),
+                1e-6,
+            ),
+        ],
+    );
+
+    let hampel = RobustLinearModel::new()
+        .with_norm(RobustNorm::hampel())
+        .fit(&x, &y)
+        .expect("Hampel RLM fit failed");
+    assert_parity(
+        "rlm_norms_hampel",
+        vec![
+            check_vec(
+                "params",
+                &hampel.fit.coefficients,
+                &as_f64_vec(&fx["hampel"]["params"]),
+                1e-6,
+            ),
+            check_vec(
+                "bse",
+                &hampel.robust_std_errors,
+                &as_f64_vec(&fx["hampel"]["bse"]),
+                1e-6,
             ),
         ],
     );
