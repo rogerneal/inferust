@@ -46,11 +46,16 @@ A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, Tw
 | `proportion` | one- and two-sample proportion z-tests, five confidence-interval methods (normal, Wilson, Clopper-Pearson, Agresti-Coull, Jeffreys), and Cohen's h | `statsmodels.stats.proportion` |
 | `graphics` | dependency-light SVG line, scatter, residual, and ACF plots | `statsmodels.graphics` basics |
 | `diagnostics` | VIF, Breusch-Pagan, White, RESET diagnostics | `statsmodels.stats.diagnostic`, `outliers_influence` basics |
-| `evaluation` | regression/classification metrics, bootstrap mean intervals | common model-evaluation workflow |
-| `robust` | Huber robust linear regression | `statsmodels.RLM` basics |
+| `evaluation` | regression/classification metrics; k-fold/train-test-split/cross-validation utilities; bootstrap intervals for the mean or an arbitrary statistic; permutation tests | `sklearn.model_selection`, `scipy.stats.bootstrap`/`permutation_test` |
+| `robust` | Huber, Tukey biweight, and Hampel robust linear regression | `statsmodels.RLM` basics |
 | `gee` | independence-working-correlation GEE starters | `statsmodels.GEE` basics |
 | `mixed` | random-intercept mixed linear model starter | `statsmodels.MixedLM` basics |
 | `survival::CoxPh` / `KaplanMeier` | Cox proportional-hazards regression (Breslow or Efron tie handling via `.efron_ties()`) and the Kaplan-Meier survival curve estimator | `statsmodels.PHReg(..., ties=...)`, `statsmodels.SurvfuncRight` |
+| `survival::AftRegression` | parametric accelerated failure time regression: Weibull, log-normal, or exponential error, fit by MLE | `lifelines.WeibullAFTFitter`, `LogNormalAFTFitter` |
+| `pls::PlsRegression` | partial least squares regression (NIPALS) for collinear or high-dimensional predictors | `sklearn.cross_decomposition.PLSRegression` |
+| `cluster::KMeans` / `AgglomerativeClustering` | k-means++ clustering with multiple restarts, and hierarchical clustering (single/complete/average/Ward linkage) | `sklearn.cluster.KMeans`, `sklearn.cluster.AgglomerativeClustering` |
+| `tree::DecisionTreeRegressor` / `DecisionTreeClassifier` / `RandomForest` | CART decision trees and bagged random forests, for regression and binary classification | `sklearn.tree.DecisionTree*`, `sklearn.ensemble.RandomForest*` |
+| `time_series::auto_arima` | automatic `(p, d, q)` order selection via ADF-guided differencing and an AIC/BIC-ranked grid search | `pmdarima.auto_arima`, R's `forecast::auto.arima` |
 | `panel` | entity FE, time FE, two-way FE, random effects (Swamy–Arora), and Hausman FE vs RE | `linearmodels.panel.PanelOLS`, `RandomEffects` |
 | `correlation` | Pearson, Spearman, full correlation matrix | `df.corr()` |
 

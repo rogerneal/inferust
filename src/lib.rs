@@ -93,6 +93,7 @@
 //!     .print_summary();
 //! ```
 
+pub mod cluster;
 pub mod contingency;
 pub mod correlation;
 pub mod covariance;
@@ -115,6 +116,7 @@ pub mod mixed;
 pub mod multivariate;
 pub mod panel;
 pub mod plot;
+pub mod pls;
 pub mod polars_bridge;
 pub mod post_estimation;
 pub mod power;
@@ -127,6 +129,7 @@ pub mod statespace;
 pub mod survival;
 pub mod time_series;
 pub mod treatment;
+pub mod tree;
 
 pub use error::{InferustError, Result};
 

@@ -141,6 +141,202 @@ pub fn bootstrap_mean_interval(
     })
 }
 
+// ── Cross-validation utilities ─────────────────────────────────────────────
+
+/// Split `n` observation indices into `k` folds, matching
+/// `sklearn.model_selection.KFold`. Returns `(train_indices, test_indices)`
+/// for each of the `k` folds.
+pub fn k_fold_split(
+    n: usize,
+    k: usize,
+    shuffle: bool,
+    seed: u64,
+) -> Result<Vec<(Vec<usize>, Vec<usize>)>> {
+    if k < 2 || k > n {
+        return Err(InferustError::InvalidInput(format!(
+            "k must be in 2..={n}, got {k}"
+        )));
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    if shuffle {
+        let mut rng = Lcg::new(seed);
+        for i in (1..n).rev() {
+            let j = rng.next_index(i + 1);
+            order.swap(i, j);
+        }
+    }
+    let base = n / k;
+    let remainder = n % k;
+    let mut folds = Vec::with_capacity(k);
+    let mut start = 0;
+    for fold in 0..k {
+        let size = base + usize::from(fold < remainder);
+        let test: Vec<usize> = order[start..start + size].to_vec();
+        let train: Vec<usize> = order[..start]
+            .iter()
+            .chain(order[start + size..].iter())
+            .copied()
+            .collect();
+        folds.push((train, test));
+        start += size;
+    }
+    Ok(folds)
+}
+
+/// Split `n` observation indices into train/test index sets, matching
+/// `sklearn.model_selection.train_test_split`.
+pub fn train_test_split(
+    n: usize,
+    test_fraction: f64,
+    shuffle: bool,
+    seed: u64,
+) -> Result<(Vec<usize>, Vec<usize>)> {
+    if !(0.0..1.0).contains(&test_fraction) {
+        return Err(InferustError::InvalidInput(
+            "test_fraction must be in (0, 1)".into(),
+        ));
+    }
+    if n < 2 {
+        return Err(InferustError::InsufficientData { needed: 2, got: n });
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    if shuffle {
+        let mut rng = Lcg::new(seed);
+        for i in (1..n).rev() {
+            let j = rng.next_index(i + 1);
+            order.swap(i, j);
+        }
+    }
+    let n_test = ((n as f64) * test_fraction)
+        .round()
+        .clamp(1.0, (n - 1) as f64) as usize;
+    let test = order[..n_test].to_vec();
+    let train = order[n_test..].to_vec();
+    Ok((train, test))
+}
+
+/// Run `k`-fold cross-validation for a generic `fit_predict` routine and
+/// return the per-fold metric score, matching
+/// `sklearn.model_selection.cross_val_score` in spirit.
+pub fn cross_val_score<F, M>(
+    x: &[Vec<f64>],
+    y: &[f64],
+    k: usize,
+    shuffle: bool,
+    seed: u64,
+    fit_predict: F,
+    metric: M,
+) -> Result<Vec<f64>>
+where
+    F: Fn(&[Vec<f64>], &[f64], &[Vec<f64>]) -> Result<Vec<f64>>,
+    M: Fn(&[f64], &[f64]) -> f64,
+{
+    if x.len() != y.len() {
+        return Err(InferustError::DimensionMismatch {
+            x_rows: x.len(),
+            y_len: y.len(),
+        });
+    }
+    let folds = k_fold_split(y.len(), k, shuffle, seed)?;
+    folds
+        .into_iter()
+        .map(|(train_idx, test_idx)| {
+            let x_train: Vec<Vec<f64>> = train_idx.iter().map(|&i| x[i].clone()).collect();
+            let y_train: Vec<f64> = train_idx.iter().map(|&i| y[i]).collect();
+            let x_test: Vec<Vec<f64>> = test_idx.iter().map(|&i| x[i].clone()).collect();
+            let y_test: Vec<f64> = test_idx.iter().map(|&i| y[i]).collect();
+            let preds = fit_predict(&x_train, &y_train, &x_test)?;
+            Ok(metric(&y_test, &preds))
+        })
+        .collect()
+}
+
+// ── Generic bootstrap and permutation testing ──────────────────────────────
+
+/// Bootstrap confidence interval for an arbitrary statistic (not just the
+/// mean), matching `scipy.stats.bootstrap` in spirit (percentile method).
+pub fn bootstrap_statistic_interval<S>(
+    data: &[f64],
+    statistic: S,
+    resamples: usize,
+    alpha: f64,
+    seed: u64,
+) -> Result<BootstrapInterval>
+where
+    S: Fn(&[f64]) -> f64,
+{
+    if data.is_empty() {
+        return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+    }
+    if resamples < 2 {
+        return Err(InferustError::InsufficientData {
+            needed: 2,
+            got: resamples,
+        });
+    }
+    if !(0.0..1.0).contains(&alpha) {
+        return Err(InferustError::InvalidInput(
+            "alpha must be between 0 and 1".into(),
+        ));
+    }
+    let estimate = statistic(data);
+    let mut rng = Lcg::new(seed);
+    let mut stats = Vec::with_capacity(resamples);
+    let mut sample = vec![0.0; data.len()];
+    for _ in 0..resamples {
+        for slot in sample.iter_mut() {
+            *slot = data[rng.next_index(data.len())];
+        }
+        stats.push(statistic(&sample));
+    }
+    stats.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let lower_idx = ((alpha / 2.0) * (resamples - 1) as f64).round() as usize;
+    let upper_idx = ((1.0 - alpha / 2.0) * (resamples - 1) as f64).round() as usize;
+    Ok(BootstrapInterval {
+        estimate,
+        lower: stats[lower_idx],
+        upper: stats[upper_idx],
+    })
+}
+
+/// Two-sample permutation test for a difference-in-statistic null
+/// hypothesis, matching `scipy.stats.permutation_test` in spirit. Returns
+/// `(observed_statistic, p_value)` for a two-sided test.
+pub fn permutation_test<S>(
+    group_a: &[f64],
+    group_b: &[f64],
+    statistic: S,
+    n_permutations: usize,
+    seed: u64,
+) -> Result<(f64, f64)>
+where
+    S: Fn(&[f64], &[f64]) -> f64,
+{
+    if group_a.is_empty() || group_b.is_empty() {
+        return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+    }
+    if n_permutations == 0 {
+        return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+    }
+    let observed = statistic(group_a, group_b);
+    let mut pooled: Vec<f64> = group_a.iter().chain(group_b.iter()).copied().collect();
+    let n_a = group_a.len();
+    let mut rng = Lcg::new(seed);
+    let mut extreme_count = 0usize;
+    for _ in 0..n_permutations {
+        for i in (1..pooled.len()).rev() {
+            let j = rng.next_index(i + 1);
+            pooled.swap(i, j);
+        }
+        let perm_stat = statistic(&pooled[..n_a], &pooled[n_a..]);
+        if perm_stat.abs() >= observed.abs() {
+            extreme_count += 1;
+        }
+    }
+    let p_value = (extreme_count as f64 + 1.0) / (n_permutations as f64 + 1.0);
+    Ok((observed, p_value))
+}
+
 fn validate_same_len(left: &[f64], right: &[f64]) -> Result<()> {
     if left.len() != right.len() {
         return Err(InferustError::DimensionMismatch {
@@ -189,5 +385,116 @@ mod tests {
     fn regression_metrics_handles_zero_actual_mape() {
         let metrics = regression_metrics(&[0.0, 0.0], &[0.1, 0.2]).unwrap();
         assert!(metrics.mape.is_nan());
+    }
+
+    #[test]
+    fn k_fold_split_covers_every_index_exactly_once_as_test() {
+        let folds = super::k_fold_split(10, 3, false, 0).unwrap();
+        assert_eq!(folds.len(), 3);
+        let mut seen: Vec<usize> = folds.iter().flat_map(|(_, test)| test.clone()).collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..10).collect::<Vec<_>>());
+        for (train, test) in &folds {
+            assert_eq!(train.len() + test.len(), 10);
+        }
+    }
+
+    #[test]
+    fn k_fold_split_rejects_invalid_k() {
+        assert!(super::k_fold_split(5, 1, false, 0).is_err());
+        assert!(super::k_fold_split(5, 6, false, 0).is_err());
+    }
+
+    #[test]
+    fn train_test_split_sizes_and_disjointness() {
+        let (train, test) = super::train_test_split(20, 0.25, true, 7).unwrap();
+        assert_eq!(train.len() + test.len(), 20);
+        assert_eq!(test.len(), 5);
+        let train_set: std::collections::HashSet<_> = train.iter().collect();
+        assert!(test.iter().all(|t| !train_set.contains(t)));
+    }
+
+    #[test]
+    fn cross_val_score_runs_ols_like_fit_predict() {
+        let x: Vec<Vec<f64>> = (0..20).map(|i| vec![i as f64]).collect();
+        let y: Vec<f64> = (0..20).map(|i| 2.0 * i as f64 + 1.0).collect();
+        let scores = super::cross_val_score(
+            &x,
+            &y,
+            4,
+            false,
+            0,
+            |x_train, y_train, x_test| {
+                // Trivial closed-form simple linear regression fit_predict.
+                let n = y_train.len() as f64;
+                let xm = x_train.iter().map(|r| r[0]).sum::<f64>() / n;
+                let ym = y_train.iter().sum::<f64>() / n;
+                let num: f64 = x_train
+                    .iter()
+                    .zip(y_train.iter())
+                    .map(|(r, yv)| (r[0] - xm) * (yv - ym))
+                    .sum();
+                let den: f64 = x_train.iter().map(|r| (r[0] - xm).powi(2)).sum();
+                let slope = num / den.max(1e-12);
+                let intercept = ym - slope * xm;
+                Ok(x_test.iter().map(|r| intercept + slope * r[0]).collect())
+            },
+            |y_true, y_pred| {
+                y_true
+                    .iter()
+                    .zip(y_pred.iter())
+                    .map(|(a, p)| (a - p).powi(2))
+                    .sum::<f64>()
+                    / y_true.len() as f64
+            },
+        )
+        .unwrap();
+        assert_eq!(scores.len(), 4);
+        for s in scores {
+            assert!(
+                s < 1e-6,
+                "expected near-zero MSE on an exact linear fit, got {s}"
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_statistic_interval_matches_mean_helper() {
+        let data = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let via_mean = super::bootstrap_mean_interval(&data, 500, 0.05).unwrap();
+        let via_generic = super::bootstrap_statistic_interval(
+            &data,
+            |d| d.iter().sum::<f64>() / d.len() as f64,
+            500,
+            0.05,
+            0x5eed_u64,
+        )
+        .unwrap();
+        assert!((via_mean.estimate - via_generic.estimate).abs() < 1e-9);
+        assert!((via_mean.lower - via_generic.lower).abs() < 1e-9);
+        assert!((via_mean.upper - via_generic.upper).abs() < 1e-9);
+    }
+
+    #[test]
+    fn permutation_test_detects_real_mean_shift() {
+        let a: Vec<f64> = (0..30).map(|i| i as f64 / 10.0).collect();
+        let b: Vec<f64> = (0..30).map(|i| i as f64 / 10.0 + 5.0).collect();
+        let mean_diff = |g1: &[f64], g2: &[f64]| {
+            g1.iter().sum::<f64>() / g1.len() as f64 - g2.iter().sum::<f64>() / g2.len() as f64
+        };
+        let (observed, p) = super::permutation_test(&a, &b, mean_diff, 2000, 1).unwrap();
+        assert!((observed + 5.0).abs() < 1e-9);
+        assert!(p < 0.01);
+    }
+
+    #[test]
+    fn permutation_test_null_case_gives_large_p_value() {
+        let a: Vec<f64> = (0..40).map(|i| (i % 7) as f64).collect();
+        let b: Vec<f64> = (0..40).map(|i| ((i + 3) % 7) as f64).collect();
+        let mean_diff = |g1: &[f64], g2: &[f64]| {
+            g1.iter().sum::<f64>() / g1.len() as f64 - g2.iter().sum::<f64>() / g2.len() as f64
+        };
+        let (_, p) = super::permutation_test(&a, &b, mean_diff, 2000, 2).unwrap();
+        assert!(p > 0.1);
     }
 }

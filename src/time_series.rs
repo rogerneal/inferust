@@ -365,6 +365,104 @@ impl Arima {
     }
 }
 
+/// Selection criterion for [`auto_arima`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InformationCriterion {
+    Aic,
+    Bic,
+}
+
+/// Result of an [`auto_arima`] order search.
+#[derive(Debug, Clone)]
+pub struct AutoArimaResult {
+    pub best_order: (usize, usize, usize),
+    pub best_fit: ArimaResult,
+    /// Every `(p, d, q)` order tried together with its information
+    /// criterion value, sorted best-first.
+    pub candidates: Vec<((usize, usize, usize), f64)>,
+}
+
+/// Automatic `(p, d, q)` order selection for [`Arima`], matching
+/// `pmdarima.auto_arima` / R's `forecast::auto.arima` in spirit: the
+/// integration order `d` is chosen via repeated ADF unit-root testing
+/// (stepping up while the null of a unit root cannot be rejected), then
+/// `p` and `q` are grid-searched up to `max_p`/`max_q` and ranked by AIC or
+/// BIC on the resulting CSS fit.
+///
+/// This is an exhaustive grid search rather than pmdarima's stepwise
+/// Hyndman-Khandakar heuristic, which trades some speed on large grids for
+/// a guarantee of finding the grid's actual best model.
+pub fn auto_arima(
+    y: &[f64],
+    max_p: usize,
+    max_d: usize,
+    max_q: usize,
+    criterion: InformationCriterion,
+) -> Result<AutoArimaResult> {
+    if y.len() < max_p.max(max_q) + max_d + 3 {
+        return Err(InferustError::InsufficientData {
+            needed: max_p.max(max_q) + max_d + 3,
+            got: y.len(),
+        });
+    }
+
+    // Choose d via sequential ADF testing: difference while the series
+    // still looks non-stationary at the 5% level, up to max_d times.
+    let mut d = 0usize;
+    let mut series = y.to_vec();
+    while d < max_d {
+        let lags = ((series.len() as f64).powf(1.0 / 3.0)).floor() as usize;
+        let reject_unit_root = adf_test(&series, lags)
+            .map(|r| r.p_value < 0.05)
+            .unwrap_or(false);
+        if reject_unit_root {
+            break;
+        }
+        series = series.windows(2).map(|w| w[1] - w[0]).collect();
+        d += 1;
+    }
+
+    let mut candidates: Vec<((usize, usize, usize), f64)> = Vec::new();
+    let mut best: Option<(usize, usize, usize, ArimaResult, f64)> = None;
+
+    for p in 0..=max_p {
+        for q in 0..=max_q {
+            if p == 0 && q == 0 {
+                continue;
+            }
+            if let Ok(fit) = Arima::new(p, d, q).fit(y) {
+                let score = match criterion {
+                    InformationCriterion::Aic => fit.aic,
+                    InformationCriterion::Bic => fit.bic,
+                };
+                if score.is_finite() {
+                    candidates.push(((p, d, q), score));
+                    if best
+                        .as_ref()
+                        .map(|(_, _, _, _, s)| score < *s)
+                        .unwrap_or(true)
+                    {
+                        best = Some((p, d, q, fit, score));
+                    }
+                }
+            }
+        }
+    }
+
+    let (p, d, q, best_fit, _) = best.ok_or_else(|| {
+        InferustError::InvalidInput(
+            "auto_arima: no (p, d, q) candidate in the search grid converged".into(),
+        )
+    })?;
+    candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    Ok(AutoArimaResult {
+        best_order: (p, d, q),
+        best_fit,
+        candidates,
+    })
+}
+
 fn fit_arma_mle(
     series: &[f64],
     p: usize,
@@ -1654,7 +1752,10 @@ pub fn kpss_test(y: &[f64], lags: usize, trend: bool) -> Result<KpssResult> {
 
 #[cfg(test)]
 mod tests {
-    use super::{acf, adf_test, kpss_test, ljung_box, pacf, Arima, AutoRegressive, Var};
+    use super::{
+        acf, adf_test, auto_arima, kpss_test, ljung_box, pacf, Arima, AutoRegressive,
+        InformationCriterion, Var,
+    };
 
     #[test]
     fn ar_fits_and_forecasts() {
@@ -1740,6 +1841,32 @@ mod tests {
             res.statistic,
             res.critical_values[1]
         );
+    }
+
+    #[test]
+    fn auto_arima_selects_a_finite_order_for_an_ar2_series() {
+        // y_t = 0.5 y_{t-1} - 0.3 y_{t-2} + small oscillation; non-trivial but stationary.
+        let mut y = vec![1.0, 1.2];
+        for i in 2..80 {
+            let noise = 0.05 * ((i as f64) * 0.9).sin();
+            let next = 0.5 * y[i - 1] - 0.3 * y[i - 2] + noise;
+            y.push(next);
+        }
+        let result = auto_arima(&y, 3, 1, 3, InformationCriterion::Aic).unwrap();
+        let (p, d, q) = result.best_order;
+        assert!(p <= 3 && d <= 1 && q <= 3);
+        assert!(result.best_fit.aic.is_finite());
+        assert!(!result.candidates.is_empty());
+        // Candidates should be sorted best (lowest AIC) first.
+        for w in result.candidates.windows(2) {
+            assert!(w[0].1 <= w[1].1);
+        }
+    }
+
+    #[test]
+    fn auto_arima_rejects_too_short_series() {
+        let y = vec![1.0, 2.0, 3.0];
+        assert!(auto_arima(&y, 3, 2, 3, InformationCriterion::Aic).is_err());
     }
 }
 
