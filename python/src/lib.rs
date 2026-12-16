@@ -2012,26 +2012,48 @@ struct CoxPhResult {
 
 /// Cox proportional-hazards regression (Newton-Raphson on the partial likelihood).
 ///
+/// `ties` selects the tied-event-time approximation: `"breslow"` (the
+/// default, matching `statsmodels.PHReg(..., ties="breslow")`) or
+/// `"efron"` (matching R's `survival::coxph` and Python's `lifelines`
+/// defaults, more accurate when several events share the same time).
+///
 /// >>> import inferust
 /// >>> model = inferust.CoxPh()
 /// >>> result = model.fit(times, events, x)
+/// >>> result_efron = inferust.CoxPh(ties="efron").fit(times, events, x)
 #[pyclass(module = "inferust")]
 struct CoxPh {
     feature_names: Option<Vec<String>>,
+    efron_ties: bool,
 }
 
 #[pymethods]
 impl CoxPh {
     #[new]
-    #[pyo3(signature = (feature_names=None))]
-    fn new(feature_names: Option<Vec<String>>) -> Self {
-        CoxPh { feature_names }
+    #[pyo3(signature = (feature_names=None, ties=None))]
+    fn new(feature_names: Option<Vec<String>>, ties: Option<&str>) -> PyResult<Self> {
+        let efron_ties = match ties {
+            None | Some("breslow") => false,
+            Some("efron") => true,
+            Some(other) => {
+                return Err(PyValueError::new_err(format!(
+                    "ties must be \"breslow\" or \"efron\", got {other:?}"
+                )));
+            }
+        };
+        Ok(CoxPh {
+            feature_names,
+            efron_ties,
+        })
     }
 
     fn fit(&self, times: Vec<f64>, events: Vec<usize>, x: Vec<Vec<f64>>) -> PyResult<CoxPhResult> {
         let mut model = RsCoxPh::new();
         if let Some(names) = &self.feature_names {
             model = model.with_feature_names(names.clone());
+        }
+        if self.efron_ties {
+            model = model.efron_ties();
         }
         let result = model.fit(&times, &events, &x).map_err(to_py_err)?;
         Ok(CoxPhResult {
@@ -5156,6 +5178,174 @@ impl Gam {
     }
 }
 
+/// Fitted logistic additive model.
+#[pyclass(module = "inferust")]
+struct LogisticGamResult {
+    #[pyo3(get)]
+    logistic: Py<LogisticResult>,
+    inner: ::inferust::gam::LogisticGamResult,
+}
+
+#[pymethods]
+impl LogisticGamResult {
+    /// Predict class-1 probabilities for new rows.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// Logistic (binomial) additive model with truncated-power spline terms.
+///
+/// Unpenalized only: for a binary response with a nonlinear predictor
+/// effect, where [`Gam`] (Gaussian) doesn't apply.
+///
+/// >>> import inferust
+/// >>> model = inferust.LogisticGam()
+/// >>> model.smooth(0, knots=[0.0])
+/// >>> result = model.fit(x, y)
+/// >>> result.predict(x_new)
+#[pyclass(module = "inferust")]
+#[derive(Default)]
+struct LogisticGam {
+    linear_columns: Vec<usize>,
+    terms: Vec<(usize, Vec<f64>, usize)>,
+    add_intercept: bool,
+}
+
+#[pymethods]
+impl LogisticGam {
+    #[new]
+    fn new() -> Self {
+        Self {
+            linear_columns: Vec::new(),
+            terms: Vec::new(),
+            add_intercept: true,
+        }
+    }
+
+    /// Add an un-smoothed linear predictor column.
+    fn linear(&mut self, column: usize) {
+        self.linear_columns.push(column);
+    }
+
+    /// Add a smooth spline term for a predictor column.
+    #[pyo3(signature = (column, knots, degree=3))]
+    fn smooth(&mut self, column: usize, knots: Vec<f64>, degree: usize) {
+        self.terms.push((column, knots, degree));
+    }
+
+    /// Fit without an intercept.
+    fn no_intercept(&mut self) {
+        self.add_intercept = false;
+    }
+
+    fn fit(&self, py: Python<'_>, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<LogisticGamResult> {
+        let mut model = ::inferust::gam::LogisticGam::new();
+        for &col in &self.linear_columns {
+            model = model.linear(col);
+        }
+        for (col, knots, degree) in &self.terms {
+            model = model.smooth(::inferust::gam::SplineTerm::new(
+                *col,
+                knots.clone(),
+                *degree,
+            ));
+        }
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(LogisticGamResult {
+            logistic: Py::new(py, logistic_result_from_rust(result.logistic.clone()))?,
+            inner: result,
+        })
+    }
+}
+
+/// Fitted Poisson additive model.
+#[pyclass(module = "inferust")]
+struct PoissonGamResult {
+    #[pyo3(get)]
+    poisson: Py<PoissonResult>,
+    inner: ::inferust::gam::PoissonGamResult,
+}
+
+#[pymethods]
+impl PoissonGamResult {
+    /// Predict expected counts for new rows.
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// Poisson (count) additive model with truncated-power spline terms.
+///
+/// Unpenalized only: for a count response with a nonlinear predictor
+/// effect, where [`Gam`] (Gaussian) doesn't apply.
+///
+/// >>> import inferust
+/// >>> model = inferust.PoissonGam()
+/// >>> model.smooth(0, knots=[0.0])
+/// >>> result = model.fit(x, y)
+/// >>> result.predict(x_new)
+#[pyclass(module = "inferust")]
+#[derive(Default)]
+struct PoissonGam {
+    linear_columns: Vec<usize>,
+    terms: Vec<(usize, Vec<f64>, usize)>,
+    add_intercept: bool,
+}
+
+#[pymethods]
+impl PoissonGam {
+    #[new]
+    fn new() -> Self {
+        Self {
+            linear_columns: Vec::new(),
+            terms: Vec::new(),
+            add_intercept: true,
+        }
+    }
+
+    /// Add an un-smoothed linear predictor column.
+    fn linear(&mut self, column: usize) {
+        self.linear_columns.push(column);
+    }
+
+    /// Add a smooth spline term for a predictor column.
+    #[pyo3(signature = (column, knots, degree=3))]
+    fn smooth(&mut self, column: usize, knots: Vec<f64>, degree: usize) {
+        self.terms.push((column, knots, degree));
+    }
+
+    /// Fit without an intercept.
+    fn no_intercept(&mut self) {
+        self.add_intercept = false;
+    }
+
+    fn fit(&self, py: Python<'_>, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<PoissonGamResult> {
+        let mut model = ::inferust::gam::PoissonGam::new();
+        for &col in &self.linear_columns {
+            model = model.linear(col);
+        }
+        for (col, knots, degree) in &self.terms {
+            model = model.smooth(::inferust::gam::SplineTerm::new(
+                *col,
+                knots.clone(),
+                *degree,
+            ));
+        }
+        if !self.add_intercept {
+            model = model.no_intercept();
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(PoissonGamResult {
+            poisson: Py::new(py, poisson_result_from_rust(result.poisson.clone()))?,
+            inner: result,
+        })
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // Instrumental variables / 2SLS (GMM starter)
 // ═══════════════════════════════════════════════════════════════════════
@@ -6885,6 +7075,10 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reset_test, m)?)?;
     m.add_class::<Gam>()?;
     m.add_class::<GamResult>()?;
+    m.add_class::<LogisticGam>()?;
+    m.add_class::<LogisticGamResult>()?;
+    m.add_class::<PoissonGam>()?;
+    m.add_class::<PoissonGamResult>()?;
     m.add_class::<Iv2Sls>()?;
     m.add_class::<IvRegressionResult>()?;
     m.add_class::<LocalLevelModel>()?;

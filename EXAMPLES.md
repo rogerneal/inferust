@@ -48,6 +48,23 @@ let gam = GaussianGam::new()
 let smooth_predictions = gam.predict(&x).unwrap();
 ```
 
+`GaussianGam` only fits a continuous, roughly-normal response. For a binary
+or count response with a nonlinear predictor effect (a dose-response curve,
+an age effect on event counts), use `LogisticGam` / `PoissonGam` instead —
+same spline-term builder, dispatched to [`Logistic`](EXAMPLES.md) /
+[`Poisson`](EXAMPLES.md) IRLS on the expanded design (unpenalized only):
+
+```rust
+use inferust::gam::{LogisticGam, SplineTerm};
+
+let logistic_gam = LogisticGam::new()
+    .smooth(SplineTerm::new(0, vec![0.0], 1).named("s(dose)"))
+    .fit(&x, &binary_y)
+    .unwrap();
+
+let probabilities = logistic_gam.predict(&x).unwrap();
+```
+
 ```rust
 use inferust::gmm::Iv2Sls;
 
@@ -148,6 +165,25 @@ println!("random-intercept variance: {}", glmm.variance_random);
 A random slope on a specific predictor column is available via
 `fit_random_intercept_slope(&x, &y, &groups, slope_col)` on any of the three
 `Glmm*` types.
+
+## Cox proportional hazards and tied event times
+
+`CoxPh` defaults to Breslow's approximation for tied event times (matching
+`statsmodels.PHReg`'s default); call `.efron_ties()` for Efron's more
+accurate approximation (matching R's `survival::coxph` and Python's
+`lifelines` defaults) when several events share the same observed time:
+
+```rust
+use inferust::survival::CoxPh;
+
+let times = vec![5.0, 8.0, 8.0, 3.0, 8.0, 12.0];
+let events = vec![1, 1, 1, 1, 0, 1];
+let x = vec![vec![0.1], vec![0.4], vec![0.2], vec![0.9], vec![0.3], vec![0.5]];
+
+let breslow = CoxPh::new().fit(&times, &events, &x).unwrap();
+let efron = CoxPh::new().efron_ties().fit(&times, &events, &x).unwrap();
+// breslow.coefficients and efron.coefficients differ whenever ties matter.
+```
 
 ## Panel fixed and random effects
 

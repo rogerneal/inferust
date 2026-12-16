@@ -332,14 +332,41 @@ pub fn log_rank_test(
 
 // ── Cox PH ────────────────────────────────────────────────────────────────────
 
+/// How tied event times are handled in the Cox partial likelihood.
+///
+/// When two or more events occur at the same observed time, the exact
+/// partial likelihood requires summing over every ordering of the tied
+/// events, which is combinatorially expensive. Both approximations below
+/// instead treat every subject still at risk at the tied time (events and
+/// censorings alike) as contributing to a single risk-set sum per distinct
+/// time, but differ in how they discount the risk set for the tied events
+/// that have already "died" within that same risk set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TieMethod {
+    /// Breslow's (1972) approximation: every tied event at a given time
+    /// uses the *same*, undiscounted risk-set sum. Simpler and faster, but
+    /// increasingly biased as the number of ties at a time grows. Matches
+    /// `statsmodels.PHReg(..., ties="breslow")` (the statsmodels default).
+    #[default]
+    Breslow,
+    /// Efron's (1977) approximation: each of the `d` tied events at a time
+    /// discounts the risk-set sum by an increasing fraction of the tied
+    /// deaths' own contribution, closely approximating the exact
+    /// likelihood. Matches R's `survival::coxph` and Python's `lifelines`
+    /// (both default to Efron) and `statsmodels.PHReg(..., ties="efron")`.
+    Efron,
+}
+
 /// Cox proportional hazards model fitted by partial likelihood Newton-Raphson.
 ///
-/// Supports right-censored data with multiple covariates.
+/// Supports right-censored data with multiple covariates and ties via
+/// [`TieMethod`] (Breslow by default; call [`CoxPh::efron_ties`] for Efron).
 #[derive(Debug, Clone)]
 pub struct CoxPh {
     feature_names: Vec<String>,
     max_iter: usize,
     tolerance: f64,
+    ties: TieMethod,
 }
 
 /// Fitted Cox PH result.
@@ -386,6 +413,7 @@ impl CoxPh {
             feature_names: Vec::new(),
             max_iter: 200,
             tolerance: 1e-8,
+            ties: TieMethod::Breslow,
         }
     }
 
@@ -398,6 +426,21 @@ impl CoxPh {
     /// Override the maximum number of Newton-Raphson iterations (default 200).
     pub fn max_iter(mut self, max_iter: usize) -> Self {
         self.max_iter = max_iter;
+        self
+    }
+
+    /// Use Efron's (1977) tie-handling approximation instead of the default
+    /// Breslow (1972) approximation. Matches R's `survival::coxph` and
+    /// Python's `lifelines` defaults; more accurate than Breslow when
+    /// several events share the same observed time.
+    pub fn efron_ties(mut self) -> Self {
+        self.ties = TieMethod::Efron;
+        self
+    }
+
+    /// Explicitly set the tie-handling method (see [`TieMethod`]).
+    pub fn with_ties(mut self, ties: TieMethod) -> Self {
+        self.ties = ties;
         self
     }
 
@@ -452,11 +495,18 @@ impl CoxPh {
 
         // Newton-Raphson on partial log-likelihood
         let mut beta = vec![0.0_f64; p];
-        let null_ll = cox_partial_ll(&t_sorted, &e_sorted, &x_sorted, &vec![0.0_f64; p]);
+        let null_ll = cox_partial_ll(
+            &t_sorted,
+            &e_sorted,
+            &x_sorted,
+            &vec![0.0_f64; p],
+            self.ties,
+        );
         let mut iterations = 0;
 
         for iter in 0..self.max_iter {
-            let (score, hessian) = cox_score_hessian(&t_sorted, &e_sorted, &x_sorted, &beta);
+            let (score, hessian) =
+                cox_score_hessian(&t_sorted, &e_sorted, &x_sorted, &beta, self.ties);
             let step = solve_linear_regularized(hessian, score)?;
             let max_step: f64 = step.iter().map(|s| s.abs()).fold(0.0_f64, f64::max);
             for j in 0..p {
@@ -468,14 +518,14 @@ impl CoxPh {
             }
         }
 
-        let ll = cox_partial_ll(&t_sorted, &e_sorted, &x_sorted, &beta);
+        let ll = cox_partial_ll(&t_sorted, &e_sorted, &x_sorted, &beta, self.ties);
         let lr_stat = -2.0 * (null_ll - ll);
         let chi = ChiSquared::new(p as f64)
             .map_err(|_| InferustError::InvalidInput("chi-squared distribution error".into()))?;
         let lr_p = 1.0 - chi.cdf(lr_stat.max(0.0));
 
         // Standard errors from observed information (negated Hessian)
-        let (_, hessian) = cox_score_hessian(&t_sorted, &e_sorted, &x_sorted, &beta);
+        let (_, hessian) = cox_score_hessian(&t_sorted, &e_sorted, &x_sorted, &beta, self.ties);
         let var_cov = invert_symmetric_regularized(hessian)?;
         let se: Vec<f64> = (0..p).map(|j| var_cov[j][j].abs().sqrt()).collect();
 
@@ -566,10 +616,36 @@ impl CoxPhResult {
 
 // ── Cox internals ─────────────────────────────────────────────────────────────
 
-/// Breslow partial log-likelihood for sorted data.
-fn cox_partial_ll(times: &[f64], events: &[usize], x: &[Vec<f64>], beta: &[f64]) -> f64 {
-    let _ = times;
-    let n = x.len();
+/// Group consecutive indices of `times` (assumed sorted ascending) that share
+/// the same observed time into contiguous `(start, end)` ranges, ascending.
+///
+/// Correct handling of tied event times — both Breslow's and Efron's
+/// approximations — requires summing each distinct time's risk set and
+/// death set *once*, not once per tied observation; a per-observation
+/// backward pass without this grouping silently drifts from both standard
+/// approximations as soon as any two times are exactly equal.
+fn time_groups(times: &[f64]) -> Vec<(usize, usize)> {
+    let n = times.len();
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for i in 1..=n {
+        if i == n || times[i] != times[start] {
+            groups.push((start, i));
+            start = i;
+        }
+    }
+    groups
+}
+
+/// Partial log-likelihood for sorted data, using the given tie-handling
+/// method (see [`TieMethod`]).
+fn cox_partial_ll(
+    times: &[f64],
+    events: &[usize],
+    x: &[Vec<f64>],
+    beta: &[f64],
+    ties: TieMethod,
+) -> f64 {
     let exp_xb: Vec<f64> = x
         .iter()
         .map(|row| {
@@ -580,32 +656,56 @@ fn cox_partial_ll(times: &[f64], events: &[usize], x: &[Vec<f64>], beta: &[f64])
                 .exp()
         })
         .collect();
+    let groups = time_groups(times);
 
-    let mut s0 = 0.0_f64;
-    let mut ll = 0.0;
-    for j in (0..n).rev() {
-        let w = exp_xb[j];
-        s0 += w;
-        if events[j] == 1 {
-            let xb_j: f64 = x[j].iter().zip(beta).map(|(xi, b)| xi * b).sum();
-            ll += xb_j - s0.ln();
+    let mut tail_s0 = 0.0_f64;
+    let mut ll = 0.0_f64;
+    for &(start, end) in groups.iter().rev() {
+        let mut group_s0 = 0.0_f64;
+        let mut death_s0 = 0.0_f64;
+        let mut death_xb_sum = 0.0_f64;
+        let mut d_k = 0usize;
+        for j in start..end {
+            group_s0 += exp_xb[j];
+            if events[j] == 1 {
+                d_k += 1;
+                death_s0 += exp_xb[j];
+                death_xb_sum += x[j].iter().zip(beta).map(|(xi, b)| xi * b).sum::<f64>();
+            }
         }
+        let full_s0 = tail_s0 + group_s0;
+        if d_k > 0 && full_s0 > f64::EPSILON {
+            match ties {
+                TieMethod::Breslow => {
+                    ll += death_xb_sum - (d_k as f64) * full_s0.ln();
+                }
+                TieMethod::Efron => {
+                    ll += death_xb_sum;
+                    for l in 0..d_k {
+                        let frac = l as f64 / d_k as f64;
+                        ll -= (full_s0 - frac * death_s0).ln();
+                    }
+                }
+            }
+        }
+        tail_s0 += group_s0;
     }
     ll
 }
 
-/// Score vector and observed information (negated Hessian) for sorted data.
+/// Score vector and observed information (negated Hessian) for sorted data,
+/// using the given tie-handling method (see [`TieMethod`]).
 ///
-/// Uses a backward cumulative risk-set pass so each Newton step is O(n·p²)
-/// instead of O(n_events·n·p²).
+/// Uses a backward cumulative risk-set pass grouped by distinct time, so
+/// each Newton step is O(n·p²) rather than O(n_events·n·p²) or, for Efron,
+/// O(n_ties·n·p²).
 fn cox_score_hessian(
     times: &[f64],
     events: &[usize],
     x: &[Vec<f64>],
     beta: &[f64],
+    ties: TieMethod,
 ) -> (Vec<f64>, Vec<Vec<f64>>) {
-    let _ = times;
-    let n = x.len();
     let p = beta.len();
     let exp_xb: Vec<f64> = x
         .iter()
@@ -617,30 +717,93 @@ fn cox_score_hessian(
                 .exp()
         })
         .collect();
+    let groups = time_groups(times);
 
     let mut score = vec![0.0_f64; p];
     let mut info = vec![vec![0.0_f64; p]; p];
 
-    let mut s0 = 0.0_f64;
-    let mut s1 = vec![0.0_f64; p];
-    let mut s2 = vec![vec![0.0_f64; p]; p];
+    let mut tail_s0 = 0.0_f64;
+    let mut tail_s1 = vec![0.0_f64; p];
+    let mut tail_s2 = vec![vec![0.0_f64; p]; p];
 
-    for j in (0..n).rev() {
-        let w = exp_xb[j];
-        s0 += w;
-        for k in 0..p {
-            s1[k] += w * x[j][k];
-            for l in 0..p {
-                s2[k][l] += w * x[j][k] * x[j][l];
+    for &(start, end) in groups.iter().rev() {
+        let mut group_s0 = 0.0_f64;
+        let mut group_s1 = vec![0.0_f64; p];
+        let mut group_s2 = vec![vec![0.0_f64; p]; p];
+        let mut death_s0 = 0.0_f64;
+        let mut death_s1 = vec![0.0_f64; p];
+        let mut death_s2 = vec![vec![0.0_f64; p]; p];
+        let mut death_x_sum = vec![0.0_f64; p];
+        let mut d_k = 0usize;
+
+        for j in start..end {
+            let w = exp_xb[j];
+            group_s0 += w;
+            for k in 0..p {
+                group_s1[k] += w * x[j][k];
+                for l in 0..p {
+                    group_s2[k][l] += w * x[j][k] * x[j][l];
+                }
+            }
+            if events[j] == 1 {
+                d_k += 1;
+                death_s0 += w;
+                for k in 0..p {
+                    death_s1[k] += w * x[j][k];
+                    death_x_sum[k] += x[j][k];
+                    for l in 0..p {
+                        death_s2[k][l] += w * x[j][k] * x[j][l];
+                    }
+                }
             }
         }
-        if events[j] != 1 || s0 < f64::EPSILON {
-            continue;
+
+        let full_s0 = tail_s0 + group_s0;
+        if d_k > 0 && full_s0 > f64::EPSILON {
+            let full_s1: Vec<f64> = (0..p).map(|k| tail_s1[k] + group_s1[k]).collect();
+            let full_s2: Vec<Vec<f64>> = (0..p)
+                .map(|k| (0..p).map(|l| tail_s2[k][l] + group_s2[k][l]).collect())
+                .collect();
+
+            match ties {
+                TieMethod::Breslow => {
+                    let dk = d_k as f64;
+                    for k in 0..p {
+                        score[k] += death_x_sum[k] - dk * full_s1[k] / full_s0;
+                        for l in 0..p {
+                            info[k][l] += dk
+                                * (full_s2[k][l] / full_s0
+                                    - (full_s1[k] / full_s0) * (full_s1[l] / full_s0));
+                        }
+                    }
+                }
+                TieMethod::Efron => {
+                    for k in 0..p {
+                        score[k] += death_x_sum[k];
+                    }
+                    for l_idx in 0..d_k {
+                        let frac = l_idx as f64 / d_k as f64;
+                        let denom = full_s0 - frac * death_s0;
+                        let s1_adj: Vec<f64> =
+                            (0..p).map(|k| full_s1[k] - frac * death_s1[k]).collect();
+                        for k in 0..p {
+                            score[k] -= s1_adj[k] / denom;
+                            for l in 0..p {
+                                let s2_adj = full_s2[k][l] - frac * death_s2[k][l];
+                                info[k][l] +=
+                                    s2_adj / denom - (s1_adj[k] / denom) * (s1_adj[l] / denom);
+                            }
+                        }
+                    }
+                }
+            }
         }
+
+        tail_s0 += group_s0;
         for k in 0..p {
-            score[k] += x[j][k] - s1[k] / s0;
+            tail_s1[k] += group_s1[k];
             for l in 0..p {
-                info[k][l] += s2[k][l] / s0 - (s1[k] / s0) * (s1[l] / s0);
+                tail_s2[k][l] += group_s2[k][l];
             }
         }
     }

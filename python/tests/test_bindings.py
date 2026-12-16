@@ -10,6 +10,7 @@ the FFI boundary, etc.
 import math
 
 import inferust
+import pytest
 
 
 def _all_finite(values):
@@ -127,6 +128,12 @@ def test_survival():
     x = [[float(i)] for i in range(1, 11)]
     cox = inferust.CoxPh().fit(times, events, x)
     assert _all_finite(cox.coefficients)
+
+    cox_efron = inferust.CoxPh(ties="efron").fit(times, events, x)
+    assert _all_finite(cox_efron.coefficients)
+
+    with pytest.raises(ValueError):
+        inferust.CoxPh(ties="not_a_real_method")
 
 
 def test_mixed_and_gee():
@@ -427,6 +434,27 @@ def test_gam_iv_statespace_manova_pca():
     assert _all_finite(gam_result.ols.coefficients)
     assert gam_result.lambda_ is None or math.isfinite(gam_result.lambda_)
     assert len(gam_result.predict(x)) == 30
+
+    y_binary = [
+        1.0 if (math.sin(i / 3.0) > 0) != (i % 7 == 0) else 0.0
+        for i in range(1, 31)
+    ]
+    logistic_gam = inferust.LogisticGam()
+    logistic_gam.smooth(0, knots=[15.0], degree=1)
+    logistic_result = logistic_gam.fit(x, y_binary)
+    assert _all_finite(logistic_result.logistic.coefficients)
+    probs = logistic_result.predict(x)
+    assert len(probs) == 30
+    assert all(0.0 <= p <= 1.0 for p in probs)
+
+    y_count = [float(i % 5) for i in range(1, 31)]
+    poisson_gam = inferust.PoissonGam()
+    poisson_gam.smooth(0, knots=[10.0, 20.0], degree=1)
+    poisson_result = poisson_gam.fit(x, y_count)
+    assert _all_finite(poisson_result.poisson.coefficients)
+    means = poisson_result.predict(x)
+    assert len(means) == 30
+    assert all(m > 0.0 for m in means)
 
     import random
 
