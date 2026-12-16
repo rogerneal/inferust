@@ -139,3 +139,83 @@ fn parity_cox_ph() {
         ],
     );
 }
+
+/// Heavily tied event times, checked against both `statsmodels.PHReg`'s
+/// `ties="breslow"` (the default) and `ties="efron"` outputs. The
+/// untied `cox_ph` fixture above cannot exercise tie handling at all.
+#[test]
+fn parity_cox_ph_tied() {
+    let fx = load_fixture("cox_ph_tied");
+    let times = as_f64_vec(&fx["dataset"]["times"]);
+    let events_u: Vec<usize> = fx["dataset"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|v| v.as_u64().expect("event u64") as usize)
+        .collect();
+    let x = as_f64_matrix(&fx["dataset"]["x"]);
+
+    let breslow = CoxPh::new()
+        .fit(&times, &events_u, &x)
+        .expect("CoxPh::fit (breslow) failed");
+    assert_parity(
+        "cox_ph_tied_breslow",
+        vec![
+            check_vec(
+                "params",
+                &breslow.coefficients,
+                &as_f64_vec(&fx["breslow"]["params"]),
+                1e-5,
+            ),
+            check_vec(
+                "bse",
+                &breslow.std_errors,
+                &as_f64_vec(&fx["breslow"]["bse"]),
+                1e-5,
+            ),
+            check_scalar(
+                "llf",
+                breslow.log_likelihood,
+                as_f64(&fx["breslow"]["llf"]),
+                1e-5,
+            ),
+        ],
+    );
+
+    let efron = CoxPh::new()
+        .efron_ties()
+        .fit(&times, &events_u, &x)
+        .expect("CoxPh::fit (efron) failed");
+    assert_parity(
+        "cox_ph_tied_efron",
+        vec![
+            check_vec(
+                "params",
+                &efron.coefficients,
+                &as_f64_vec(&fx["efron"]["params"]),
+                1e-5,
+            ),
+            check_vec(
+                "bse",
+                &efron.std_errors,
+                &as_f64_vec(&fx["efron"]["bse"]),
+                1e-5,
+            ),
+            check_scalar(
+                "llf",
+                efron.log_likelihood,
+                as_f64(&fx["efron"]["llf"]),
+                1e-5,
+            ),
+        ],
+    );
+
+    // Breslow and Efron must disagree on genuinely tied data — if they
+    // coincide, something is treating ties as a no-op again.
+    assert!(
+        (breslow.coefficients[0] - efron.coefficients[0]).abs() > 1e-3,
+        "Breslow and Efron coefficients should differ on tied data: {} vs {}",
+        breslow.coefficients[0],
+        efron.coefficients[0]
+    );
+}

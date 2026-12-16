@@ -31,7 +31,7 @@ A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, Tw
 | `glm::Tweedie` | compound Poisson-Gamma regression for responses with an exact-zero mass plus a continuous positive tail (insurance claim severity, zero-heavy spend) | `statsmodels.GLM(..., Tweedie(var_power=p)).fit()` |
 | `mixed::GlmmBinomial` / `GlmmPoisson` / `GlmmGamma` | generalized linear mixed models: a GLM with a random intercept (and optional random slope) per group, fit via PQL | no direct equivalent — statsmodels has no GLMM; closest is R's `lme4::glmer` |
 | `discrete::ZeroInflatedNegativeBinomial` | overdispersed, zero-heavy count regression (ZIP's variance assumption often underfits real count data) | `statsmodels.discrete.count_model.ZeroInflatedNegativeBinomialP` |
-| `gam::GaussianGam` | additive Gaussian regression with spline basis expansion and statsmodels-style OLS summaries on the expanded design | `statsmodels.gam.GLMGam` basics |
+| `gam::GaussianGam` / `LogisticGam` / `PoissonGam` | additive regression with spline basis expansion, for a Gaussian, binary, or count response, with statsmodels-style summaries on the expanded design | `statsmodels.gam.GLMGam` with the matching family |
 | `gmm::Iv2Sls` | instrumental variables regression via two-stage least squares with t inference and summary output | `statsmodels.sandbox.regression.gmm.IV2SLS`, `statsmodels.gmm` basics |
 | `discrete` | Probit, ordered logit, negative binomial, multinomial logit, and zero-inflated Poisson starters | `statsmodels.discrete` basics |
 | `glm_family` | generic Gaussian/Binomial/Poisson/Gamma GLM dispatch | `statsmodels.GLM` basics |
@@ -50,6 +50,7 @@ A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, Tw
 | `robust` | Huber robust linear regression | `statsmodels.RLM` basics |
 | `gee` | independence-working-correlation GEE starters | `statsmodels.GEE` basics |
 | `mixed` | random-intercept mixed linear model starter | `statsmodels.MixedLM` basics |
+| `survival::CoxPh` / `KaplanMeier` | Cox proportional-hazards regression (Breslow or Efron tie handling via `.efron_ties()`) and the Kaplan-Meier survival curve estimator | `statsmodels.PHReg(..., ties=...)`, `statsmodels.SurvfuncRight` |
 | `panel` | entity FE, time FE, two-way FE, random effects (Swamy–Arora), and Hausman FE vs RE | `linearmodels.panel.PanelOLS`, `RandomEffects` |
 | `correlation` | Pearson, Spearman, full correlation matrix | `df.corr()` |
 
@@ -70,6 +71,7 @@ A growing slice of the crate (`Ols`, `Wls`, `Logistic`, `Probit`, `Poisson`,
 `Gamma`, `InverseGaussian`, `NegativeBinomial`, `MultinomialLogit`,
 `OrderedLogit`, `ZeroInflatedPoisson`, `KaplanMeier`, `CoxPh`, `MixedLinear`,
 `Gee`, `Arima`, `Sarima`, `Sarimax`, `Var`, `Vecm`, `Varmax`, `Gam`,
+`LogisticGam`, `PoissonGam`,
 `Iv2Sls`, `LocalLevelModel`, `RobustLinearModel`, `ExponentialSmoothing`,
 `Stl`, `PropensityScore`, `MiceImputer`, `TTestPower`, `TTestIndPower`,
 `NormalIndPower`, `FTestAnovaPower`, `Plot`, `PanelOls`, plus hypothesis tests,

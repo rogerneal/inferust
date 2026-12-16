@@ -1590,6 +1590,43 @@ def run_cox(seed: int) -> dict[str, Any]:
     }
 
 
+def run_cox_tied(seed: int) -> dict[str, Any]:
+    """Cox PH with heavily tied event times (rounded), both Breslow and Efron.
+
+    All-continuous survival times (as in `run_cox` above) never tie, so that
+    fixture alone cannot exercise either tie-handling approximation. Rounding
+    to 1 decimal forces many exact ties here.
+    """
+    from statsmodels.duration.hazard_regression import PHReg
+
+    times_raw, events, x = dataset_survival(60, seed)
+    times = np.round(times_raw, 1)
+    xc = x.reshape(-1, 1)
+    res_breslow = PHReg(times, xc, status=events, ties="breslow").fit()
+    res_efron = PHReg(times, xc, status=events, ties="efron").fit()
+    return {
+        "kind": "cox_ph_tied",
+        "dataset": {
+            "seed": seed,
+            "n": int(len(times)),
+            "n_unique_times": int(len(set(times.tolist()))),
+            "times": _to_list(times),
+            "events": [int(e) for e in events],
+            "x": _matrix(xc),
+        },
+        "breslow": {
+            "params": _to_list(res_breslow.params),
+            "bse": _to_list(res_breslow.bse),
+            "llf": float(res_breslow.llf),
+        },
+        "efron": {
+            "params": _to_list(res_efron.params),
+            "bse": _to_list(res_efron.bse),
+            "llf": float(res_efron.llf),
+        },
+    }
+
+
 # ── orchestration ────────────────────────────────────────────────────────────
 
 
@@ -2475,6 +2512,67 @@ def run_gam(n: int = 60, seed: int = 100) -> dict[str, Any]:
     }
 
 
+def run_gam_binomial(n: int = 200, seed: int = 101) -> dict[str, Any]:
+    """LogisticGam truncated-power spline + GLM(Binomial) (matches ``src/gam.rs``)."""
+    rng = _lcg(seed)
+    x = np.sort(np.array([rng.standard_normal() for _ in range(n)]))
+    linpred = 0.2 + 0.4 * x + 0.3 * np.maximum(x, 0.0)
+    p = 1.0 / (1.0 + np.exp(-linpred))
+    y = np.array([1.0 if rng.next_u01() < pi else 0.0 for pi in p])
+
+    degree = 1
+    knots = [0.0]
+    cols = [x**d for d in range(1, degree + 1)]
+    for knot in knots:
+        cols.append(np.maximum(x - knot, 0.0) ** degree)
+    design = np.column_stack(cols)
+    xc = sm.add_constant(design, has_constant="add")
+    res = sm.GLM(y, xc, family=sm.families.Binomial()).fit()
+    return {
+        "kind": "gam_binomial",
+        "dataset": {
+            "n": n,
+            "seed": seed,
+            "knots": knots,
+            "degree": degree,
+            **_xy_payload(x.reshape(-1, 1), y),
+        },
+        "params": _to_list(res.params),
+        "bse": _to_list(res.bse),
+        "llf": float(res.llf),
+    }
+
+
+def run_gam_poisson(n: int = 200, seed: int = 102) -> dict[str, Any]:
+    """PoissonGam truncated-power spline + GLM(Poisson) (matches ``src/gam.rs``)."""
+    rng = _lcg(seed)
+    x = np.sort(np.array([rng.standard_normal() for _ in range(n)]))
+    mu = np.exp(0.3 + 0.25 * x + 0.15 * np.maximum(x, 0.0))
+    y = np.array([float(_poisson_sample(rng, m)) for m in mu])
+
+    degree = 1
+    knots = [0.0]
+    cols = [x**d for d in range(1, degree + 1)]
+    for knot in knots:
+        cols.append(np.maximum(x - knot, 0.0) ** degree)
+    design = np.column_stack(cols)
+    xc = sm.add_constant(design, has_constant="add")
+    res = sm.GLM(y, xc, family=sm.families.Poisson()).fit()
+    return {
+        "kind": "gam_poisson",
+        "dataset": {
+            "n": n,
+            "seed": seed,
+            "knots": knots,
+            "degree": degree,
+            **_xy_payload(x.reshape(-1, 1), y),
+        },
+        "params": _to_list(res.params),
+        "bse": _to_list(res.bse),
+        "llf": float(res.llf),
+    }
+
+
 def _gam_truncated_power_design(
     x: np.ndarray, knots: list[float], degree: int
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -3157,6 +3255,7 @@ def main() -> None:
 
     # Survival
     emit(out, "cox_ph", run_cox(seed=16))
+    emit(out, "cox_ph_tied", run_cox_tied(seed=17))
 
     # GLS / FGLS / Quantile / Rolling
     emit(out, "gls_ar1", run_gls_ar1(n=40, k=2, seed=50, rho=0.6))
@@ -3234,6 +3333,8 @@ def main() -> None:
     # GAM / GMM / imputation / treatment / SARIMAX / VECM / VARMAX
     emit(out, "gam_small", run_gam(n=60, seed=100))
     emit(out, "gam_penalized_gcv", run_gam_penalized_gcv(n=60, seed=110))
+    emit(out, "gam_binomial", run_gam_binomial(n=200, seed=101))
+    emit(out, "gam_poisson", run_gam_poisson(n=200, seed=102))
     emit(out, "iv2sls_small", run_iv2sls(n=80, seed=101))
     emit(out, "imputation_mice_small", run_imputation_mice())
     emit(out, "treatment_ipw_small", run_treatment_ipw(n=80, seed=102))

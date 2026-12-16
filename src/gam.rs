@@ -9,6 +9,7 @@ use nalgebra::{DMatrix, DVector};
 use statrs::distribution::{ContinuousCDF, FisherSnedecor, StudentsT};
 
 use crate::error::{InferustError, Result};
+use crate::glm::{Logistic, LogisticResult, Poisson, PoissonResult};
 use crate::regression::{Ols, OlsCovariance, OlsResult};
 
 /// Log₁₀ grid used for GCV λ search (matches `scripts/parity_statsmodels.py`).
@@ -182,6 +183,165 @@ impl GamResult {
         } else if let (Some(lambda), Some(edf)) = (self.lambda, self.edf) {
             println!(" λ (smoothing): {lambda:.6e}   edf: {edf:.4}");
         }
+    }
+}
+
+/// Logistic (binomial) additive model builder.
+///
+/// Unpenalized only: fits the truncated-power expanded design with
+/// [`Logistic`]'s IRLS. Matches `statsmodels.GLMGam(..., family=Binomial())`
+/// without a smoothing penalty — closes the gap against `GaussianGam`-only
+/// coverage, since a real additive model needs more than a Gaussian
+/// response (binary outcomes with a nonlinear predictor effect, e.g. a
+/// dose-response curve, are a common case `GaussianGam` cannot fit).
+#[derive(Debug, Clone, Default)]
+pub struct LogisticGam {
+    terms: Vec<SplineTerm>,
+    linear_columns: Vec<usize>,
+    add_intercept: bool,
+}
+
+impl LogisticGam {
+    pub fn new() -> Self {
+        Self {
+            terms: Vec::new(),
+            linear_columns: Vec::new(),
+            add_intercept: true,
+        }
+    }
+
+    /// Add an un-smoothed linear predictor column.
+    pub fn linear(mut self, column: usize) -> Self {
+        self.linear_columns.push(column);
+        self
+    }
+
+    /// Add a smooth spline term.
+    pub fn smooth(mut self, term: SplineTerm) -> Self {
+        self.terms.push(term);
+        self
+    }
+
+    /// Fit without an intercept.
+    pub fn no_intercept(mut self) -> Self {
+        self.add_intercept = false;
+        self
+    }
+
+    /// Fit the additive model to raw predictor rows and a binary response.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<LogisticGamResult> {
+        validate_inputs(x, y, &self.terms, &self.linear_columns)?;
+        let design = build_design(x, &self.terms, &self.linear_columns)?;
+        let mut builder = Logistic::new().with_feature_names(design.names.clone());
+        if !self.add_intercept {
+            builder = builder.no_intercept();
+        }
+        let logistic = builder.fit(&design.x, y)?;
+        Ok(LogisticGamResult {
+            logistic,
+            terms: self.terms.clone(),
+            linear_columns: self.linear_columns.clone(),
+        })
+    }
+}
+
+/// Fitted logistic additive model.
+#[derive(Debug, Clone)]
+pub struct LogisticGamResult {
+    pub logistic: LogisticResult,
+    pub terms: Vec<SplineTerm>,
+    pub linear_columns: Vec<usize>,
+}
+
+impl LogisticGamResult {
+    /// Predict class-1 probabilities for new rows.
+    pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        let design = build_design(x, &self.terms, &self.linear_columns)?;
+        self.logistic.predict_proba(&design.x)
+    }
+
+    /// Print the underlying logistic regression summary on the expanded
+    /// spline basis.
+    pub fn print_summary(&self) {
+        crate::post_estimation::print_summary(&self.logistic);
+    }
+}
+
+/// Poisson (count) additive model builder.
+///
+/// Unpenalized only: fits the truncated-power expanded design with
+/// [`Poisson`]'s IRLS. Matches `statsmodels.GLMGam(..., family=Poisson())`
+/// without a smoothing penalty.
+#[derive(Debug, Clone, Default)]
+pub struct PoissonGam {
+    terms: Vec<SplineTerm>,
+    linear_columns: Vec<usize>,
+    add_intercept: bool,
+}
+
+impl PoissonGam {
+    pub fn new() -> Self {
+        Self {
+            terms: Vec::new(),
+            linear_columns: Vec::new(),
+            add_intercept: true,
+        }
+    }
+
+    /// Add an un-smoothed linear predictor column.
+    pub fn linear(mut self, column: usize) -> Self {
+        self.linear_columns.push(column);
+        self
+    }
+
+    /// Add a smooth spline term.
+    pub fn smooth(mut self, term: SplineTerm) -> Self {
+        self.terms.push(term);
+        self
+    }
+
+    /// Fit without an intercept.
+    pub fn no_intercept(mut self) -> Self {
+        self.add_intercept = false;
+        self
+    }
+
+    /// Fit the additive model to raw predictor rows and a count response.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<PoissonGamResult> {
+        validate_inputs(x, y, &self.terms, &self.linear_columns)?;
+        let design = build_design(x, &self.terms, &self.linear_columns)?;
+        let mut builder = Poisson::new().with_feature_names(design.names.clone());
+        if !self.add_intercept {
+            builder = builder.no_intercept();
+        }
+        let poisson = builder.fit(&design.x, y)?;
+        Ok(PoissonGamResult {
+            poisson,
+            terms: self.terms.clone(),
+            linear_columns: self.linear_columns.clone(),
+        })
+    }
+}
+
+/// Fitted Poisson additive model.
+#[derive(Debug, Clone)]
+pub struct PoissonGamResult {
+    pub poisson: PoissonResult,
+    pub terms: Vec<SplineTerm>,
+    pub linear_columns: Vec<usize>,
+}
+
+impl PoissonGamResult {
+    /// Predict expected counts for new rows.
+    pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        let design = build_design(x, &self.terms, &self.linear_columns)?;
+        self.poisson.predict(&design.x)
+    }
+
+    /// Print the underlying Poisson regression summary on the expanded
+    /// spline basis.
+    pub fn print_summary(&self) {
+        crate::post_estimation::print_summary(&self.poisson);
     }
 }
 
@@ -663,5 +823,58 @@ mod tests {
         assert_eq!(result.lambda, Some(1.0));
         assert!(result.edf.unwrap() > 0.0);
         assert!(result.gcv.unwrap().is_finite());
+    }
+
+    #[test]
+    fn logistic_gam_fits_nonlinear_decision_boundary() {
+        use super::{LogisticGam, PoissonGam};
+
+        let n = 100;
+        let x: Vec<Vec<f64>> = (0..n).map(|i| vec![(i as f64 - 50.0) / 10.0]).collect();
+        // Labels follow a kinked decision boundary at the knot below, with a
+        // few deliberately mislabeled points so the design stays separable
+        // enough to converge in a normal (non-perfectly-separated) fit.
+        let y: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let above = row[0] + row[0].max(0.0) > 0.0;
+                let flipped = i % 13 == 0;
+                if above != flipped {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+
+        let result = LogisticGam::new()
+            .smooth(SplineTerm::new(0, vec![0.0], 1))
+            .fit(&x, &y)
+            .unwrap();
+        let probs = result.predict(&[vec![5.0], vec![-5.0]]).unwrap();
+        assert!(probs[0] > 0.9, "high x should predict near 1: {probs:?}");
+        assert!(probs[1] < 0.1, "low x should predict near 0: {probs:?}");
+
+        // Poisson GAM: just check it fits and predicts finite positive means.
+        let y_count: Vec<f64> = x
+            .iter()
+            .map(|row| (2.0 + row[0].max(0.0)).round())
+            .collect();
+        let result_p = PoissonGam::new()
+            .smooth(SplineTerm::new(0, vec![0.0], 1))
+            .fit(&x, &y_count)
+            .unwrap();
+        let means = result_p.predict(&[vec![3.0]]).unwrap();
+        assert!(means[0].is_finite() && means[0] > 0.0);
+    }
+
+    #[test]
+    fn logistic_and_poisson_gam_reject_empty_model() {
+        use super::{LogisticGam, PoissonGam};
+        let x = vec![vec![1.0], vec![2.0], vec![3.0]];
+        let y = vec![0.0, 1.0, 0.0];
+        assert!(LogisticGam::new().fit(&x, &y).is_err());
+        assert!(PoissonGam::new().fit(&x, &y).is_err());
     }
 }

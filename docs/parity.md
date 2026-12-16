@@ -111,7 +111,8 @@ modules that have at least one parity fixture today; modules listed under
 | `hypothesis` | `chi2_independence` | `chisq::independence` | χ², p, df | passing |
 | `correlation` | `pearson_spearman` | `pearson`, `spearman` | r | passing |
 | `descriptive` | `descriptive` | `Summary` | mean, std, var, quartiles, skew, kurtosis | passing |
-| `survival` | `cox_ph` | `CoxPh` (Breslow ties) | params, bse, z, p, llf | passing |
+| `survival` | `cox_ph` | `CoxPh` (Breslow ties, no ties in this fixture) | params, bse, z, p, llf | passing |
+| `survival` | `cox_ph_tied` | `CoxPh` and `CoxPh::efron_ties` against `PHReg(ties="breslow")` / `PHReg(ties="efron")` on heavily tied times (21 unique of 60) | params, bse, llf, both tie methods | passing |
 | `survival` | `kaplan_meier` | `KaplanMeier` | n_events, n_censored, survival at 3 checkpoints (tol 1e-6) | passing |
 | `survival` | `log_rank` | `log_rank_test` | χ² statistic, p (tol 1e-4) | passing |
 | `time_series` | `granger_causality` | `granger_causality` | F, p at lag 2 | passing |
@@ -168,6 +169,8 @@ modules that have at least one parity fixture today; modules listed under
 | `panel` | `panel_re` | `PanelOls::fit_random_effects`, `hausman_fe_re` | RE params/bse/σ²/θ (vs linearmodels), Hausman χ² (vs within-OLS cov) | passing |
 | `gam` | `gam_small` | `GaussianGam` (cubic truncated-power, knot 2.0) | params, bse, R² | passing |
 | `gam` | `gam_penalized_gcv` | `GaussianGam::penalized` (same truncated-power design + log₁₀ λ GCV grid as Rust; not GLMGam) | params, λ, edf, GCV, SSR | passing |
+| `gam` | `gam_binomial` | `LogisticGam` against `GLM(..., family=Binomial())` fit on the identical truncated-power design (unpenalized, so no basis mismatch with GLMGam) | params, bse, llf | passing |
+| `gam` | `gam_poisson` | `PoissonGam` against `GLM(..., family=Poisson())` on the identical design | params, bse, llf | passing |
 | `gmm` | `iv2sls_small` | `Iv2Sls` | params, bse, SSR, R² | passing |
 | `imputation` | `imputation_mice_small` | `MiceImputer` | column_means, mean_impute data, fit_transform (iters=3) | passing |
 | `treatment` | `treatment_ipw_small` | `PropensityScore::ipw` | propensity params/scores, ATE, ATT | passing |

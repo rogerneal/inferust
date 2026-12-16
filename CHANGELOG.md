@@ -2,6 +2,51 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## Python package [0.24.0] - 2026-12-16
+
+### Added
+
+Python bindings for everything added in `inferust` 0.9.10 below:
+`CoxPh(ties="efron")`, `LogisticGam`/`LogisticGamResult`, and
+`PoissonGam`/`PoissonGamResult`.
+
+## [0.9.10] - 2026-12-16
+
+### Fixed
+
+- **`survival::CoxPh`: tied event times were handled incorrectly.** The
+  previous implementation processed tied observations one at a time in a
+  backward cumulative pass, so a tied event's risk-set denominator did not
+  include its co-tied observations consistently — the result matched
+  neither Breslow's nor Efron's standard approximation, and silently
+  drifted further from both as more ties occurred. Confirmed with a real
+  `statsmodels.PHReg` reference on tied data (60 obs, 21 unique times):
+  the old code gave a coefficient of `0.1389` where Breslow gives
+  `0.1349` and Efron gives `0.1360` — correct for neither. Rewrote both
+  the partial log-likelihood and the score/Hessian to group explicitly by
+  distinct time (see new `TieMethod`), now matching `statsmodels.PHReg`
+  exactly (`ties="breslow"`, the existing default) to ~1e-11. The
+  existing fixture had no ties at all, so this had never been caught;
+  added a tied-time fixture and parity test (`parity_cox_ph_tied`) to
+  close that gap.
+
+### Added
+
+- `survival::TieMethod` and `CoxPh::efron_ties()` / `CoxPh::with_ties()`:
+  Efron's (1977) tie-handling approximation, matching R's
+  `survival::coxph` and Python's `lifelines` defaults (both more accurate
+  than Breslow, which remains `CoxPh`'s default to match
+  `statsmodels.PHReg`). Verified against `statsmodels.PHReg(...,
+  ties="efron")` to ~1e-11.
+- `gam::LogisticGam` / `gam::PoissonGam`: additive models for a binary or
+  count response with a nonlinear predictor effect, dispatched through
+  the existing truncated-power spline design to `Logistic`/`Poisson`
+  IRLS (unpenalized only). `GaussianGam` alone couldn't fit this shape of
+  data at all; matches `statsmodels.GLMGam(..., family=...)` with the
+  corresponding family. Verified exactly against `statsmodels.GLM` fit
+  on the identical design (no basis mismatch, since GLMGam itself uses
+  B-splines).
+
 ## Python package [0.23.0] - 2026-12-14
 
 ### Added

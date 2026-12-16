@@ -8,7 +8,7 @@
 mod common;
 
 use common::{as_f64, as_f64_vec, assert_parity, check_scalar, check_vec, load_fixture, xy};
-use inferust::gam::{GaussianGam, SplineTerm};
+use inferust::gam::{GaussianGam, LogisticGam, PoissonGam, SplineTerm};
 
 #[test]
 fn parity_gam_small() {
@@ -71,6 +71,84 @@ fn parity_gam_penalized_gcv() {
             check_scalar("edf", result.edf.expect("edf"), as_f64(&fx["edf"]), 1e-8),
             check_scalar("gcv", result.gcv.expect("gcv"), as_f64(&fx["gcv"]), 1e-8),
             check_scalar("ssr", result.ols.ssr, as_f64(&fx["ssr"]), 1e-8),
+        ],
+    );
+}
+
+/// `LogisticGam` against `statsmodels.GLM(..., family=Binomial())` fit on the
+/// identical truncated-power design (unpenalized only, so no basis mismatch).
+#[test]
+fn parity_gam_binomial() {
+    let fx = load_fixture("gam_binomial");
+    let (x, y) = xy(&fx);
+    let knots = as_f64_vec(&fx["dataset"]["knots"]);
+    let degree = fx["dataset"]["degree"].as_u64().expect("degree") as usize;
+
+    let result = LogisticGam::new()
+        .smooth(SplineTerm::new(0, knots, degree))
+        .fit(&x, &y)
+        .expect("LogisticGam fit failed");
+
+    assert_parity(
+        "gam_binomial",
+        vec![
+            check_vec(
+                "params",
+                &result.logistic.coefficients,
+                &as_f64_vec(&fx["params"]),
+                1e-5,
+            ),
+            check_vec(
+                "bse",
+                &result.logistic.std_errors,
+                &as_f64_vec(&fx["bse"]),
+                1e-5,
+            ),
+            check_scalar(
+                "llf",
+                result.logistic.log_likelihood,
+                as_f64(&fx["llf"]),
+                1e-5,
+            ),
+        ],
+    );
+}
+
+/// `PoissonGam` against `statsmodels.GLM(..., family=Poisson())` fit on the
+/// identical truncated-power design (unpenalized only, so no basis mismatch).
+#[test]
+fn parity_gam_poisson() {
+    let fx = load_fixture("gam_poisson");
+    let (x, y) = xy(&fx);
+    let knots = as_f64_vec(&fx["dataset"]["knots"]);
+    let degree = fx["dataset"]["degree"].as_u64().expect("degree") as usize;
+
+    let result = PoissonGam::new()
+        .smooth(SplineTerm::new(0, knots, degree))
+        .fit(&x, &y)
+        .expect("PoissonGam fit failed");
+
+    assert_parity(
+        "gam_poisson",
+        vec![
+            check_vec(
+                "params",
+                &result.poisson.coefficients,
+                &as_f64_vec(&fx["params"]),
+                1e-5,
+            ),
+            check_vec(
+                "bse",
+                &result.poisson.std_errors,
+                &as_f64_vec(&fx["bse"]),
+                1e-5,
+            ),
+            check_scalar(
+                "llf",
+                result.poisson.log_likelihood,
+                as_f64(&fx["llf"]),
+                1e-5,
+            ),
         ],
     );
 }
