@@ -419,3 +419,173 @@ let forecast = res.forecast(&[y1, y2], &exog_future).unwrap();
 
 `.with_ma(q)` fits VARMA(p,q)+X by joint Kalman-filter MLE instead of
 per-equation OLS, matching statsmodels' `VARMAX(order=(p, q))`.
+
+## Robust regression with Tukey biweight or Hampel norms
+
+```rust
+use inferust::robust::{RobustLinearModel, RobustNorm};
+
+// Huber (the default) downweights outliers linearly; these two norms
+// redescend to zero weight for the most extreme points.
+let fit = RobustLinearModel::new()
+    .with_norm(RobustNorm::tukey_biweight())
+    .fit(&x, &y)
+    .unwrap();
+
+let fit_hampel = RobustLinearModel::new()
+    .with_norm(RobustNorm::hampel())
+    .fit(&x, &y)
+    .unwrap();
+```
+
+Matches `statsmodels.RLM(y, X, M=sm.robust.norms.TukeyBiweight())` /
+`M=sm.robust.norms.Hampel()`.
+
+## Parametric AFT survival regression
+
+```rust
+use inferust::survival::AftRegression;
+
+let times = vec![5.0, 8.0, 12.0, 20.0, 3.0, 7.0, 15.0, 22.0];
+let events = vec![1u8, 1, 0, 1, 1, 0, 1, 1]; // 1 = event, 0 = censored
+let x = vec![vec![0.0], vec![1.0], vec![0.0], vec![1.0],
+             vec![0.0], vec![1.0], vec![0.0], vec![1.0]];
+
+let fit = AftRegression::weibull()
+    .with_feature_names(vec!["treatment".into()])
+    .fit(&times, &events, &x)
+    .unwrap();
+fit.print_summary();
+
+let median_survival = fit.predict_median_time(&x).unwrap();
+```
+
+Also available: `AftRegression::log_normal()` and `::exponential()`,
+matching `lifelines.WeibullAFTFitter` / `LogNormalAFTFitter`. Unlike
+`CoxPh`, an AFT model's coefficients act directly on `log(T)`: a
+coefficient of `0.5` means a one-unit covariate increase scales survival
+time by `exp(0.5)`.
+
+## Partial least squares regression
+
+```rust
+use inferust::pls::PlsRegression;
+
+// Useful when predictors are highly collinear or outnumber observations.
+let fit = PlsRegression::new(2).fit(&x, &y).unwrap();
+let predictions = fit.predict(&x).unwrap();
+println!("variance explained per component: {:?}", fit.explained_variance_ratio);
+```
+
+Matches `sklearn.cross_decomposition.PLSRegression(n_components=2)`.
+
+## K-means and hierarchical clustering
+
+```rust
+use inferust::cluster::{AgglomerativeClustering, KMeans, Linkage};
+
+let points = vec![
+    vec![0.0, 0.0], vec![0.1, -0.1], vec![-0.1, 0.1],
+    vec![10.0, 10.0], vec![10.1, 9.9], vec![9.9, 10.1],
+];
+
+let km = KMeans::new(2).n_init(10).fit(&points).unwrap();
+println!("cluster labels: {:?}, inertia: {}", km.labels, km.inertia);
+
+let dendrogram = AgglomerativeClustering::new(Linkage::Ward).fit(&points).unwrap();
+let flat_labels = dendrogram.labels(2).unwrap(); // cut into 2 clusters
+```
+
+`KMeans` uses k-means++ initialization with multiple restarts, matching
+`sklearn.cluster.KMeans`. `AgglomerativeClustering` supports
+`Linkage::{Single, Complete, Average, Ward}`, matching
+`sklearn.cluster.AgglomerativeClustering`.
+
+## CART decision trees and random forests
+
+```rust
+use inferust::tree::{DecisionTreeClassifier, DecisionTreeRegressor, RandomForest};
+
+let tree = DecisionTreeRegressor::new()
+    .max_depth(4)
+    .min_samples_leaf(2)
+    .fit(&x, &y)
+    .unwrap();
+let predictions = tree.predict(&x).unwrap();
+println!("feature importances: {:?}", tree.feature_importances);
+
+// Binary (0.0 / 1.0) response for classification.
+let clf = DecisionTreeClassifier::new().fit(&x, &y_binary).unwrap();
+
+// Bagged ensemble with feature subsampling (regression or classification).
+let forest = RandomForest::regressor(100)
+    .max_depth(6)
+    .with_seed(42)
+    .fit(&x, &y)
+    .unwrap();
+let forest_predictions = forest.predict(&x).unwrap();
+```
+
+Matches `sklearn.tree.DecisionTreeRegressor` / `DecisionTreeClassifier`
+and `sklearn.ensemble.RandomForestRegressor` / `RandomForestClassifier`
+(predictions match `sklearn`'s CART trees exactly, split for split, given
+the same data and `max_depth`).
+
+## Cross-validation and generic bootstrap/permutation tests
+
+```rust
+use inferust::evaluation::{
+    bootstrap_statistic_interval, cross_val_score, k_fold_split, permutation_test,
+    train_test_split,
+};
+
+// k-fold split: (train_indices, test_indices) per fold.
+let folds = k_fold_split(y.len(), 5, true, 42).unwrap();
+
+// Single train/test split.
+let (train_idx, test_idx) = train_test_split(y.len(), 0.2, true, 42).unwrap();
+
+// Cross-validated score for any fit_predict closure + metric.
+let scores = cross_val_score(
+    &x, &y, 5, true, 42,
+    |x_train, y_train, x_test| my_model_fit_predict(x_train, y_train, x_test),
+    |y_true, y_pred| inferust::evaluation::regression_metrics(y_true, y_pred).unwrap().rmse,
+).unwrap();
+
+// Bootstrap CI for an arbitrary statistic (not just the mean).
+let median_ci = bootstrap_statistic_interval(
+    &y,
+    |d| { let mut s = d.to_vec(); s.sort_by(|a, b| a.partial_cmp(b).unwrap()); s[s.len() / 2] },
+    2000, 0.05, 42,
+).unwrap();
+
+// Two-sample permutation test for any statistic.
+let (observed, p_value) = permutation_test(
+    &group_a, &group_b,
+    |a, b| a.iter().sum::<f64>() / a.len() as f64 - b.iter().sum::<f64>() / b.len() as f64,
+    2000, 42,
+).unwrap();
+```
+
+Matches `sklearn.model_selection.{KFold, train_test_split, cross_val_score}`
+and `scipy.stats.{bootstrap, permutation_test}` in spirit.
+
+## Automatic ARIMA order selection
+
+```rust
+use inferust::time_series::{auto_arima, InformationCriterion};
+
+let result = auto_arima(&series, 5, 2, 5, InformationCriterion::Aic).unwrap();
+println!("selected order (p, d, q): {:?}", result.best_order);
+result.best_fit.print_summary();
+
+// Every (p, d, q) tried, ranked best-first by the chosen criterion.
+for (order, score) in &result.candidates {
+    println!("{:?} -> {:.3}", order, score);
+}
+```
+
+`d` is chosen via sequential ADF unit-root testing; `p` and `q` are then
+grid-searched up to the given maxima and ranked by AIC or BIC, matching
+`pmdarima.auto_arima` / R's `forecast::auto.arima` in spirit (an
+exhaustive grid search rather than their stepwise heuristic).

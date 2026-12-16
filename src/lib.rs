@@ -32,9 +32,12 @@
 //! | [`glm`] | Binary logistic, Poisson, Gamma, and InverseGaussian regression with Wald inference, LRT, residual diagnostics, prediction intervals, classification metrics |
 //! | [`gam`] | Gaussian additive models with spline basis expansion |
 //! | [`gmm`] | Instrumental variables / 2SLS econometrics starter |
-//! | [`survival`] | Kaplan-Meier estimator, log-rank test, Cox proportional hazards regression |
+//! | [`survival`] | Kaplan-Meier estimator, log-rank test, Cox proportional hazards regression, parametric AFT survival regression (Weibull/log-normal/exponential) |
+//! | [`pls`] | Partial least squares regression (NIPALS) |
+//! | [`cluster`] | K-means++ clustering and agglomerative hierarchical clustering |
+//! | [`tree`] | CART decision trees and random forests (regression and classification) |
 //! | [`statespace`] | Linear-Gaussian Kalman filter, RTS smoother, and forecasts |
-//! | [`time_series`] | ARIMA/SARIMA/SARIMAX via CSS or exact state-space MLE, VAR/VECM/VARMAX, AR, ACF/PACF, Ljung-Box, ADF unit root, KPSS stationarity, Granger causality, Engle-Granger cointegration |
+//! | [`time_series`] | ARIMA/SARIMA/SARIMAX via CSS or exact state-space MLE, VAR/VECM/VARMAX, AR, ACF/PACF, Ljung-Box, ADF unit root, KPSS stationarity, Granger causality, Engle-Granger cointegration, automatic `(p, d, q)` order selection (`auto_arima`) |
 //! | [`hypothesis`] | t-tests, chi-squared, ANOVA, Tukey HSD post-hoc, multiple-testing corrections (Bonferroni/Holm/BH/BY), Mann-Whitney U, Kruskal-Wallis, Wilcoxon signed-rank, sign test, KS tests, Shapiro-Wilk, Anderson-Darling, Lilliefors, Wald linear-restriction tests |
 //! | [`contingency`] | 2x2 tables, odds/risk ratios, McNemar, CMH |
 //! | [`diagnostics`] | VIF, Breusch-Pagan, White, and RESET diagnostics |
@@ -43,10 +46,10 @@
 //! | [`multivariate`] | MANOVA and PCA starters |
 //! | [`imputation`] | Mean imputation and MICE-style chained equations |
 //! | [`treatment`] | Propensity scores, IPW treatment effects, and balance diagnostics |
-//! | [`evaluation`] | Regression/classification metrics and bootstrap intervals |
+//! | [`evaluation`] | Regression/classification metrics, bootstrap intervals (mean or arbitrary statistic), permutation tests, and k-fold/train-test-split/cross-validation utilities |
 //! | [`graphics`] | Dependency-light SVG plots for lines, scatter, residuals, and ACF bars |
 //! | [`plot`] | Full-featured SVG/ASCII plot builder: line, scatter, bar, step, band, ACF, survival, and residual charts |
-//! | [`robust`] | Huber robust linear regression |
+//! | [`robust`] | Huber, Tukey biweight, and Hampel robust linear regression |
 //! | [`gee`] | Independence-working-correlation GEE |
 //! | [`mixed`] | Random-intercept mixed linear model |
 //! | [`descriptive`] | Summary stats (mean, std, skewness, kurtosis, quartiles) |
