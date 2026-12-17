@@ -1,6 +1,6 @@
 """Type stubs for the inferust PyO3 bindings."""
 
-from typing import Optional
+from typing import Callable, Optional
 
 class OlsResult:
     coefficients: list[float]
@@ -530,6 +530,7 @@ class GlmmResult:
     variance_random: float
     group_count: int
     iterations: int
+    dispersion: float
 
 class GlmmSlopeResult:
     coefficients: list[float]
@@ -544,6 +545,7 @@ class GlmmSlopeResult:
     variance_slope: float
     group_count: int
     iterations: int
+    dispersion: float
 
 class GlmmBinomial:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
@@ -565,6 +567,17 @@ class GlmmPoisson:
 
 class GlmmGamma:
     def __init__(self, feature_names: Optional[list[str]] = None) -> None: ...
+    def fit_random_intercept(
+        self, x: list[list[float]], y: list[float], groups: list[int]
+    ) -> GlmmResult: ...
+    def fit_random_intercept_slope(
+        self, x: list[list[float]], y: list[float], groups: list[int], slope_col: int
+    ) -> GlmmSlopeResult: ...
+
+class GlmmNegativeBinomial:
+    def __init__(
+        self, feature_names: Optional[list[str]] = None, alpha: Optional[float] = None
+    ) -> None: ...
     def fit_random_intercept(
         self, x: list[list[float]], y: list[float], groups: list[int]
     ) -> GlmmResult: ...
@@ -1373,8 +1386,151 @@ class RobustLinearModel:
         tuning: float = 1.345,
         max_iter: int = 50,
         feature_names: Optional[list[str]] = None,
+        norm: Optional[str] = None,
     ) -> None: ...
     def fit(self, x: list[list[float]], y: list[float]) -> RobustLinearResult: ...
+
+class AftResult:
+    distribution: str
+    feature_names: list[str]
+    coefficients: list[float]
+    std_errors: list[float]
+    scale: float
+    log_scale_std_error: Optional[float]
+    log_likelihood: float
+    n_obs: int
+    n_events: int
+    def predict_log_time(self, x: list[list[float]]) -> list[float]: ...
+    def predict_median_time(self, x: list[list[float]]) -> list[float]: ...
+    def print_summary(self) -> None: ...
+
+class AftRegression:
+    def __init__(
+        self,
+        distribution: str,
+        feature_names: Optional[list[str]] = None,
+        max_iter: int = 200,
+    ) -> None: ...
+    def fit(
+        self, times: list[float], events: list[int], x: list[list[float]]
+    ) -> AftResult: ...
+
+class PlsResult:
+    feature_names: list[str]
+    n_components: int
+    coefficients: list[float]
+    intercept: float
+    x_scores: list[list[float]]
+    x_loadings: list[list[float]]
+    explained_variance_ratio: list[float]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class PlsRegression:
+    def __init__(
+        self,
+        n_components: int,
+        feature_names: Optional[list[str]] = None,
+        scale: bool = True,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> PlsResult: ...
+
+class KMeansResult:
+    centroids: list[list[float]]
+    labels: list[int]
+    inertia: float
+    n_iter: int
+    def predict(self, x: list[list[float]]) -> list[int]: ...
+
+class KMeans:
+    def __init__(
+        self,
+        k: int,
+        max_iter: int = 300,
+        n_init: int = 10,
+        seed: Optional[int] = None,
+    ) -> None: ...
+    def fit(self, x: list[list[float]]) -> KMeansResult: ...
+
+class AgglomerativeResult:
+    @property
+    def merges(self) -> list[tuple[int, int, float, int]]: ...
+    def labels(self, n_clusters: int) -> list[int]: ...
+
+class AgglomerativeClustering:
+    def __init__(self, linkage: str = "ward") -> None: ...
+    def fit(self, x: list[list[float]]) -> AgglomerativeResult: ...
+
+class DecisionTreeResult:
+    feature_importances: list[float]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class DecisionTreeRegressor:
+    def __init__(
+        self,
+        max_depth: int = 10,
+        min_samples_split: int = 2,
+        min_samples_leaf: int = 1,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> DecisionTreeResult: ...
+
+class DecisionTreeClassifier:
+    def __init__(
+        self,
+        max_depth: int = 10,
+        min_samples_split: int = 2,
+        min_samples_leaf: int = 1,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> DecisionTreeResult: ...
+
+class RandomForestResult:
+    feature_importances: list[float]
+    def predict(self, x: list[list[float]]) -> list[float]: ...
+
+class RandomForest:
+    def __init__(
+        self,
+        n_trees: int = 100,
+        classifier: bool = False,
+        max_depth: int = 10,
+        min_samples_leaf: int = 1,
+        max_features: Optional[int] = None,
+        seed: int = 42,
+    ) -> None: ...
+    def fit(self, x: list[list[float]], y: list[float]) -> RandomForestResult: ...
+
+def k_fold_split(
+    n: int, k: int, shuffle: bool = False, seed: int = 0
+) -> list[tuple[list[int], list[int]]]: ...
+def train_test_split(
+    n: int, test_fraction: float = 0.25, shuffle: bool = False, seed: int = 0
+) -> tuple[list[int], list[int]]: ...
+def bootstrap_statistic_interval(
+    data: list[float],
+    statistic: Callable[[list[float]], float],
+    resamples: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> BootstrapIntervalResult: ...
+def permutation_test(
+    group_a: list[float],
+    group_b: list[float],
+    statistic: Callable[[list[float], list[float]], float],
+    n_permutations: int = 2000,
+    seed: int = 0,
+) -> tuple[float, float]: ...
+
+class AutoArimaResult:
+    best_order: tuple[int, int, int]
+    best_fit: ArimaResult
+    candidates: list[tuple[tuple[int, int, int], float]]
+
+def auto_arima(
+    y: list[float],
+    max_p: int = 5,
+    max_d: int = 2,
+    max_q: int = 5,
+    criterion: str = "aic",
+) -> AutoArimaResult: ...
 
 def pearson(x: list[float], y: list[float]) -> float: ...
 def spearman(x: list[float], y: list[float]) -> float: ...

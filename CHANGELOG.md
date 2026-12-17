@@ -2,6 +2,31 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.11.0] - 2026-12-17
+
+### Added
+
+- **`mixed::GlmmNegativeBinomial`** — negative binomial (NB2) GLMM with a
+  random intercept (and random intercept + slope), fit by alternating PQL
+  with a method-of-moments update of the `alpha` dispersion parameter
+  (exposed as `GlmmResult.dispersion` / `GlmmSlopeResult.dispersion`, which
+  reports `1.0` for the existing Binomial/Poisson/Gamma GLMM families).
+  Closes a gap neither `statsmodels` (no GLMM at all) nor the `glmm` crate
+  (no mixed negative-binomial model) cover. Verified on simulated
+  gamma-Poisson-mixture data that both the fixed effects and `alpha`
+  recover their true values within sampling noise.
+- **Python bindings for the ten estimators/utilities added in 0.10.0**:
+  `RobustLinearModel(norm=...)` now accepts `"tukey_biweight"` and
+  `"hampel"`; and `AftRegression`, `PlsRegression`, `KMeans`,
+  `AgglomerativeClustering`, `DecisionTreeRegressor`,
+  `DecisionTreeClassifier`, `RandomForest`, `k_fold_split`,
+  `train_test_split`, `bootstrap_statistic_interval`, `permutation_test`
+  (the latter two take a Python callable for the statistic), and
+  `auto_arima` are now all available from the `inferust` PyPI package,
+  with full type stubs in `inferust.pyi`.
+- **`GlmmNegativeBinomial` Python binding** — `inferust.GlmmNegativeBinomial`,
+  matching the Rust API above.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added
@@ -52,6 +77,17 @@ Ten substantial additions aimed at closing remaining feature gaps against
 
 These new estimators are Rust-only in this release; Python bindings are
 expected in a following release.
+
+## Python package [0.25.0] - 2026-12-17
+
+### Added
+
+Python bindings for everything added in `inferust` 0.10.0 and 0.11.0
+below: `RobustLinearModel(norm=...)`, `AftRegression`, `PlsRegression`,
+`KMeans`, `AgglomerativeClustering`, `DecisionTreeRegressor`,
+`DecisionTreeClassifier`, `RandomForest`, `k_fold_split`,
+`train_test_split`, `bootstrap_statistic_interval`, `permutation_test`,
+`auto_arima`, and `GlmmNegativeBinomial`.
 
 ## Python package [0.24.0] - 2026-12-16
 

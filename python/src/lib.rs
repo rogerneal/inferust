@@ -21,7 +21,8 @@ use ::inferust::glm::{
 };
 use ::inferust::glm_family::{GlmFamily as RsGlmFamily, GlmResult as RsGlmResult};
 use ::inferust::mixed::{
-    GlmmBinomial as RsGlmmBinomial, GlmmGamma as RsGlmmGamma, GlmmPoisson as RsGlmmPoisson,
+    GlmmBinomial as RsGlmmBinomial, GlmmGamma as RsGlmmGamma,
+    GlmmNegativeBinomial as RsGlmmNegativeBinomial, GlmmPoisson as RsGlmmPoisson,
     MixedLinearModel as RsMixedLinearModel,
 };
 use ::inferust::panel::PanelOls as RsPanelOls;
@@ -2180,6 +2181,8 @@ struct GlmmResult {
     group_count: usize,
     #[pyo3(get)]
     iterations: usize,
+    #[pyo3(get)]
+    dispersion: f64,
 }
 
 fn glmm_result_from_rust(result: ::inferust::mixed::GlmmResult) -> GlmmResult {
@@ -2194,6 +2197,7 @@ fn glmm_result_from_rust(result: ::inferust::mixed::GlmmResult) -> GlmmResult {
         variance_random: result.variance_random,
         group_count: result.group_count,
         iterations: result.iterations,
+        dispersion: result.dispersion,
     }
 }
 
@@ -2225,6 +2229,8 @@ struct GlmmSlopeResult {
     group_count: usize,
     #[pyo3(get)]
     iterations: usize,
+    #[pyo3(get)]
+    dispersion: f64,
 }
 
 fn glmm_slope_result_from_rust(result: ::inferust::mixed::GlmmSlopeResult) -> GlmmSlopeResult {
@@ -2241,6 +2247,7 @@ fn glmm_slope_result_from_rust(result: ::inferust::mixed::GlmmSlopeResult) -> Gl
         variance_slope: result.variance_slope,
         group_count: result.group_count,
         iterations: result.iterations,
+        dispersion: result.dispersion,
     }
 }
 
@@ -2406,6 +2413,76 @@ impl GlmmGamma {
         let mut model = RsGlmmGamma::new();
         if let Some(names) = &self.feature_names {
             model = model.with_feature_names(names.clone());
+        }
+        let result = model
+            .fit_random_intercept_slope(&x, &y, &groups, slope_col)
+            .map_err(to_py_err)?;
+        Ok(glmm_slope_result_from_rust(result))
+    }
+}
+
+/// Negative binomial (NB2) GLMM with a random intercept, fit by alternating
+/// PQL with a method-of-moments update of the `alpha` dispersion parameter
+/// (see `GlmmResult.dispersion`). Closes a gap neither `statsmodels` nor
+/// the `glmm` crate cover (a *mixed* negative-binomial model).
+///
+/// Pass `alpha` to fix the dispersion instead of estimating it from the data.
+///
+/// >>> import inferust
+/// >>> model = inferust.GlmmNegativeBinomial()
+/// >>> result = model.fit_random_intercept(x, y, groups)
+/// >>> result.dispersion  # estimated alpha
+#[pyclass(module = "inferust")]
+struct GlmmNegativeBinomial {
+    feature_names: Option<Vec<String>>,
+    alpha: Option<f64>,
+}
+
+#[pymethods]
+impl GlmmNegativeBinomial {
+    #[new]
+    #[pyo3(signature = (feature_names=None, alpha=None))]
+    fn new(feature_names: Option<Vec<String>>, alpha: Option<f64>) -> Self {
+        GlmmNegativeBinomial {
+            feature_names,
+            alpha,
+        }
+    }
+
+    fn fit_random_intercept(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+    ) -> PyResult<GlmmResult> {
+        let mut model = RsGlmmNegativeBinomial::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        if let Some(alpha) = self.alpha {
+            model = model.with_alpha(alpha);
+        }
+        let result = model
+            .fit_random_intercept(&x, &y, &groups)
+            .map_err(to_py_err)?;
+        Ok(glmm_result_from_rust(result))
+    }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column. See [`GlmmBinomial::fit_random_intercept_slope`].
+    fn fit_random_intercept_slope(
+        &self,
+        x: Vec<Vec<f64>>,
+        y: Vec<f64>,
+        groups: Vec<usize>,
+        slope_col: usize,
+    ) -> PyResult<GlmmSlopeResult> {
+        let mut model = RsGlmmNegativeBinomial::new();
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        if let Some(alpha) = self.alpha {
+            model = model.with_alpha(alpha);
         }
         let result = model
             .fit_random_intercept_slope(&x, &y, &groups, slope_col)
@@ -5888,35 +5965,63 @@ struct RobustLinearResult {
     robust_p_values: Vec<f64>,
 }
 
-/// Huber robust linear regression via iteratively reweighted least squares.
+/// Robust linear regression via iteratively reweighted least squares.
+///
+/// `norm` selects the M-estimator: `"huber"` (default, using `tuning`),
+/// `"tukey_biweight"` (bisquare, matching `statsmodels.robust.norms.TukeyBiweight`),
+/// or `"hampel"` (matching `statsmodels.robust.norms.Hampel`).
 ///
 /// >>> import inferust
 /// >>> model = inferust.RobustLinearModel(tuning=1.345)
 /// >>> result = model.fit(x, y)
+/// >>> tukey_model = inferust.RobustLinearModel(norm="tukey_biweight")
 #[pyclass(module = "inferust")]
 struct RobustLinearModel {
     tuning: f64,
     max_iter: usize,
     feature_names: Option<Vec<String>>,
+    norm: String,
 }
 
 #[pymethods]
 impl RobustLinearModel {
     #[new]
-    #[pyo3(signature = (tuning=1.345, max_iter=50, feature_names=None))]
-    fn new(tuning: f64, max_iter: usize, feature_names: Option<Vec<String>>) -> Self {
-        RobustLinearModel {
+    #[pyo3(signature = (tuning=1.345, max_iter=50, feature_names=None, norm=None))]
+    fn new(
+        tuning: f64,
+        max_iter: usize,
+        feature_names: Option<Vec<String>>,
+        norm: Option<&str>,
+    ) -> PyResult<Self> {
+        let norm = match norm {
+            None | Some("huber") => "huber",
+            Some("tukey_biweight") => "tukey_biweight",
+            Some("hampel") => "hampel",
+            Some(other) => {
+                return Err(PyValueError::new_err(format!(
+                    "norm must be \"huber\", \"tukey_biweight\", or \"hampel\", got {other:?}"
+                )));
+            }
+        }
+        .to_string();
+        Ok(RobustLinearModel {
             tuning,
             max_iter,
             feature_names,
-        }
+            norm,
+        })
     }
 
     fn fit(&self, py: Python<'_>, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RobustLinearResult> {
-        let mut model = ::inferust::robust::RobustLinearModel::new()
-            .with_norm(::inferust::robust::RobustNorm::Huber {
+        let rust_norm = match self.norm.as_str() {
+            "tukey_biweight" => ::inferust::robust::RobustNorm::tukey_biweight(),
+            "hampel" => ::inferust::robust::RobustNorm::hampel(),
+            _ => ::inferust::robust::RobustNorm::Huber {
                 tuning: self.tuning,
-            })
+            },
+        };
+        let mut model = ::inferust::robust::RobustLinearModel::new()
+            .with_norm(rust_norm)
             .max_iter(self.max_iter);
         if let Some(names) = &self.feature_names {
             model = model.with_feature_names(names.clone());
@@ -6920,6 +7025,688 @@ impl Plot {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// Parametric AFT survival regression
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting an [`AftRegression`] model.
+#[pyclass(module = "inferust")]
+struct AftResult {
+    #[pyo3(get)]
+    distribution: String,
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    std_errors: Vec<f64>,
+    #[pyo3(get)]
+    scale: f64,
+    #[pyo3(get)]
+    log_scale_std_error: Option<f64>,
+    #[pyo3(get)]
+    log_likelihood: f64,
+    #[pyo3(get)]
+    n_obs: usize,
+    #[pyo3(get)]
+    n_events: usize,
+    inner: ::inferust::survival::AftResult,
+}
+
+#[pymethods]
+impl AftResult {
+    fn predict_log_time(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict_log_time(&x).map_err(to_py_err)
+    }
+
+    fn predict_median_time(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict_median_time(&x).map_err(to_py_err)
+    }
+
+    fn print_summary(&self) {
+        self.inner.print_summary();
+    }
+}
+
+fn aft_result_from_rust(result: ::inferust::survival::AftResult) -> AftResult {
+    use ::inferust::survival::AftDistribution;
+    let distribution = match result.distribution {
+        AftDistribution::Weibull => "weibull",
+        AftDistribution::LogNormal => "log_normal",
+        AftDistribution::Exponential => "exponential",
+    }
+    .to_string();
+    AftResult {
+        distribution,
+        feature_names: result.feature_names.clone(),
+        coefficients: result.coefficients.clone(),
+        std_errors: result.std_errors.clone(),
+        scale: result.scale,
+        log_scale_std_error: result.log_scale_std_error,
+        log_likelihood: result.log_likelihood,
+        n_obs: result.n_obs,
+        n_events: result.n_events,
+        inner: result,
+    }
+}
+
+/// Parametric accelerated failure time (AFT) survival regression, matching
+/// `lifelines.WeibullAFTFitter` / `LogNormalAFTFitter` in spirit.
+///
+/// `distribution` is one of `"weibull"`, `"log_normal"`, or `"exponential"`.
+///
+/// >>> import inferust
+/// >>> model = inferust.AftRegression("weibull")
+/// >>> result = model.fit(times, events, x)
+#[pyclass(module = "inferust")]
+struct AftRegression {
+    distribution: String,
+    feature_names: Option<Vec<String>>,
+    max_iter: usize,
+}
+
+#[pymethods]
+impl AftRegression {
+    #[new]
+    #[pyo3(signature = (distribution, feature_names=None, max_iter=200))]
+    fn new(
+        distribution: &str,
+        feature_names: Option<Vec<String>>,
+        max_iter: usize,
+    ) -> PyResult<Self> {
+        match distribution {
+            "weibull" | "log_normal" | "exponential" => {}
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "distribution must be \"weibull\", \"log_normal\", or \"exponential\", got {other:?}"
+                )));
+            }
+        }
+        Ok(AftRegression {
+            distribution: distribution.to_string(),
+            feature_names,
+            max_iter,
+        })
+    }
+
+    fn fit(&self, times: Vec<f64>, events: Vec<u8>, x: Vec<Vec<f64>>) -> PyResult<AftResult> {
+        use ::inferust::survival::{AftDistribution, AftRegression as RsAftRegression};
+        let dist = match self.distribution.as_str() {
+            "weibull" => AftDistribution::Weibull,
+            "log_normal" => AftDistribution::LogNormal,
+            _ => AftDistribution::Exponential,
+        };
+        let mut model = RsAftRegression::new(dist).max_iter(self.max_iter);
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        model
+            .fit(&times, &events, &x)
+            .map(aft_result_from_rust)
+            .map_err(to_py_err)
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Partial least squares regression
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting a [`PlsRegression`] model.
+#[pyclass(module = "inferust")]
+struct PlsResult {
+    #[pyo3(get)]
+    feature_names: Vec<String>,
+    #[pyo3(get)]
+    n_components: usize,
+    #[pyo3(get)]
+    coefficients: Vec<f64>,
+    #[pyo3(get)]
+    intercept: f64,
+    #[pyo3(get)]
+    x_scores: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    x_loadings: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    explained_variance_ratio: Vec<f64>,
+    inner: ::inferust::pls::PlsResult,
+}
+
+#[pymethods]
+impl PlsResult {
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// Partial least squares (PLS) regression via NIPALS, matching
+/// `sklearn.cross_decomposition.PLSRegression` for a single response.
+///
+/// >>> import inferust
+/// >>> model = inferust.PlsRegression(n_components=2)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct PlsRegression {
+    n_components: usize,
+    feature_names: Option<Vec<String>>,
+    scale: bool,
+}
+
+#[pymethods]
+impl PlsRegression {
+    #[new]
+    #[pyo3(signature = (n_components, feature_names=None, scale=true))]
+    fn new(n_components: usize, feature_names: Option<Vec<String>>, scale: bool) -> Self {
+        PlsRegression {
+            n_components,
+            feature_names,
+            scale,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<PlsResult> {
+        let mut model = ::inferust::pls::PlsRegression::new(self.n_components);
+        if let Some(names) = &self.feature_names {
+            model = model.with_feature_names(names.clone());
+        }
+        if !self.scale {
+            model = model.no_scaling();
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(PlsResult {
+            feature_names: result.feature_names.clone(),
+            n_components: result.n_components,
+            coefficients: result.coefficients.clone(),
+            intercept: result.intercept,
+            x_scores: result.x_scores.clone(),
+            x_loadings: result.x_loadings.clone(),
+            explained_variance_ratio: result.explained_variance_ratio.clone(),
+            inner: result,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Clustering: KMeans and AgglomerativeClustering
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting a [`KMeans`] model.
+#[pyclass(module = "inferust")]
+struct KMeansResult {
+    #[pyo3(get)]
+    centroids: Vec<Vec<f64>>,
+    #[pyo3(get)]
+    labels: Vec<usize>,
+    #[pyo3(get)]
+    inertia: f64,
+    #[pyo3(get)]
+    n_iter: usize,
+    inner: ::inferust::cluster::KMeansResult,
+}
+
+#[pymethods]
+impl KMeansResult {
+    fn predict(&self, x: Vec<Vec<f64>>) -> Vec<usize> {
+        self.inner.predict(&x)
+    }
+}
+
+/// K-means clustering (k-means++ init, multi-restart Lloyd's algorithm),
+/// matching `sklearn.cluster.KMeans`.
+///
+/// >>> import inferust
+/// >>> model = inferust.KMeans(k=3, n_init=10)
+/// >>> result = model.fit(x)
+#[pyclass(module = "inferust")]
+struct KMeans {
+    k: usize,
+    max_iter: usize,
+    n_init: usize,
+    seed: Option<u64>,
+}
+
+#[pymethods]
+impl KMeans {
+    #[new]
+    #[pyo3(signature = (k, max_iter=300, n_init=10, seed=None))]
+    fn new(k: usize, max_iter: usize, n_init: usize, seed: Option<u64>) -> Self {
+        KMeans {
+            k,
+            max_iter,
+            n_init,
+            seed,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>) -> PyResult<KMeansResult> {
+        let mut model = ::inferust::cluster::KMeans::new(self.k)
+            .max_iter(self.max_iter)
+            .n_init(self.n_init);
+        if let Some(seed) = self.seed {
+            model = model.with_seed(seed);
+        }
+        let result = model.fit(&x).map_err(to_py_err)?;
+        Ok(KMeansResult {
+            centroids: result.centroids.clone(),
+            labels: result.labels.clone(),
+            inertia: result.inertia,
+            n_iter: result.n_iter,
+            inner: result,
+        })
+    }
+}
+
+/// Result of fitting an [`AgglomerativeClustering`] model.
+#[pyclass(module = "inferust")]
+struct AgglomerativeResult {
+    inner: ::inferust::cluster::AgglomerativeResult,
+}
+
+#[pymethods]
+impl AgglomerativeResult {
+    /// Dendrogram merge history as `(left, right, distance, size)` tuples.
+    #[getter]
+    fn merges(&self) -> Vec<(usize, usize, f64, usize)> {
+        self.inner
+            .merges
+            .iter()
+            .map(|m| (m.left, m.right, m.distance, m.size))
+            .collect()
+    }
+
+    /// Flat cluster labels for a cut producing exactly `n_clusters` groups.
+    fn labels(&self, n_clusters: usize) -> PyResult<Vec<usize>> {
+        self.inner.labels(n_clusters).map_err(to_py_err)
+    }
+}
+
+/// Agglomerative hierarchical clustering, matching
+/// `sklearn.cluster.AgglomerativeClustering`.
+///
+/// `linkage` is one of `"single"`, `"complete"`, `"average"`, or `"ward"`.
+///
+/// >>> import inferust
+/// >>> model = inferust.AgglomerativeClustering(linkage="ward")
+/// >>> result = model.fit(x)
+/// >>> labels = result.labels(n_clusters=2)
+#[pyclass(module = "inferust")]
+struct AgglomerativeClustering {
+    linkage: String,
+}
+
+#[pymethods]
+impl AgglomerativeClustering {
+    #[new]
+    #[pyo3(signature = (linkage="ward"))]
+    fn new(linkage: &str) -> PyResult<Self> {
+        match linkage {
+            "single" | "complete" | "average" | "ward" => {}
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "linkage must be \"single\", \"complete\", \"average\", or \"ward\", got {other:?}"
+                )));
+            }
+        }
+        Ok(AgglomerativeClustering {
+            linkage: linkage.to_string(),
+        })
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>) -> PyResult<AgglomerativeResult> {
+        use ::inferust::cluster::Linkage;
+        let linkage = match self.linkage.as_str() {
+            "single" => Linkage::Single,
+            "complete" => Linkage::Complete,
+            "average" => Linkage::Average,
+            _ => Linkage::Ward,
+        };
+        let inner = ::inferust::cluster::AgglomerativeClustering::new(linkage)
+            .fit(&x)
+            .map_err(to_py_err)?;
+        Ok(AgglomerativeResult { inner })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// CART decision trees and random forests
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Result of fitting a [`DecisionTreeRegressor`] or [`DecisionTreeClassifier`].
+#[pyclass(module = "inferust")]
+struct DecisionTreeResult {
+    #[pyo3(get)]
+    feature_importances: Vec<f64>,
+    inner: ::inferust::tree::DecisionTreeResult,
+}
+
+#[pymethods]
+impl DecisionTreeResult {
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// CART regression tree (variance-reduction splits), matching
+/// `sklearn.tree.DecisionTreeRegressor`.
+///
+/// >>> import inferust
+/// >>> model = inferust.DecisionTreeRegressor(max_depth=4)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct DecisionTreeRegressor {
+    max_depth: usize,
+    min_samples_split: usize,
+    min_samples_leaf: usize,
+}
+
+#[pymethods]
+impl DecisionTreeRegressor {
+    #[new]
+    #[pyo3(signature = (max_depth=10, min_samples_split=2, min_samples_leaf=1))]
+    fn new(max_depth: usize, min_samples_split: usize, min_samples_leaf: usize) -> Self {
+        DecisionTreeRegressor {
+            max_depth,
+            min_samples_split,
+            min_samples_leaf,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<DecisionTreeResult> {
+        let model = ::inferust::tree::DecisionTreeRegressor::new()
+            .max_depth(self.max_depth)
+            .min_samples_split(self.min_samples_split)
+            .min_samples_leaf(self.min_samples_leaf);
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(DecisionTreeResult {
+            feature_importances: result.feature_importances.clone(),
+            inner: result,
+        })
+    }
+}
+
+/// CART classification tree for a binary (0/1) response (Gini impurity),
+/// matching `sklearn.tree.DecisionTreeClassifier`.
+///
+/// >>> import inferust
+/// >>> model = inferust.DecisionTreeClassifier(max_depth=4)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct DecisionTreeClassifier {
+    max_depth: usize,
+    min_samples_split: usize,
+    min_samples_leaf: usize,
+}
+
+#[pymethods]
+impl DecisionTreeClassifier {
+    #[new]
+    #[pyo3(signature = (max_depth=10, min_samples_split=2, min_samples_leaf=1))]
+    fn new(max_depth: usize, min_samples_split: usize, min_samples_leaf: usize) -> Self {
+        DecisionTreeClassifier {
+            max_depth,
+            min_samples_split,
+            min_samples_leaf,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<DecisionTreeResult> {
+        let model = ::inferust::tree::DecisionTreeClassifier::new()
+            .max_depth(self.max_depth)
+            .min_samples_split(self.min_samples_split)
+            .min_samples_leaf(self.min_samples_leaf);
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(DecisionTreeResult {
+            feature_importances: result.feature_importances.clone(),
+            inner: result,
+        })
+    }
+}
+
+/// Result of fitting a [`RandomForest`].
+#[pyclass(module = "inferust")]
+struct RandomForestResult {
+    #[pyo3(get)]
+    feature_importances: Vec<f64>,
+    inner: ::inferust::tree::RandomForestResult,
+}
+
+#[pymethods]
+impl RandomForestResult {
+    fn predict(&self, x: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+        self.inner.predict(&x).map_err(to_py_err)
+    }
+}
+
+/// Bootstrap-aggregated CART ensemble (regression or classification),
+/// matching `sklearn.ensemble.RandomForestRegressor` /
+/// `RandomForestClassifier`.
+///
+/// >>> import inferust
+/// >>> model = inferust.RandomForest(n_trees=100, classifier=False)
+/// >>> result = model.fit(x, y)
+#[pyclass(module = "inferust")]
+struct RandomForest {
+    n_trees: usize,
+    classifier: bool,
+    max_depth: usize,
+    min_samples_leaf: usize,
+    max_features: Option<usize>,
+    seed: u64,
+}
+
+#[pymethods]
+impl RandomForest {
+    #[new]
+    #[pyo3(signature = (n_trees=100, classifier=false, max_depth=10, min_samples_leaf=1, max_features=None, seed=42))]
+    fn new(
+        n_trees: usize,
+        classifier: bool,
+        max_depth: usize,
+        min_samples_leaf: usize,
+        max_features: Option<usize>,
+        seed: u64,
+    ) -> Self {
+        RandomForest {
+            n_trees,
+            classifier,
+            max_depth,
+            min_samples_leaf,
+            max_features,
+            seed,
+        }
+    }
+
+    fn fit(&self, x: Vec<Vec<f64>>, y: Vec<f64>) -> PyResult<RandomForestResult> {
+        let mut model = if self.classifier {
+            ::inferust::tree::RandomForest::classifier(self.n_trees)
+        } else {
+            ::inferust::tree::RandomForest::regressor(self.n_trees)
+        };
+        model = model
+            .max_depth(self.max_depth)
+            .min_samples_leaf(self.min_samples_leaf)
+            .with_seed(self.seed);
+        if let Some(mf) = self.max_features {
+            model = model.max_features(mf);
+        }
+        let result = model.fit(&x, &y).map_err(to_py_err)?;
+        Ok(RandomForestResult {
+            feature_importances: result.feature_importances.clone(),
+            inner: result,
+        })
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Cross-validation, bootstrap, and permutation-test utilities
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Split `n` observation indices into `k` folds, matching
+/// `sklearn.model_selection.KFold`. Returns a list of `(train_idx, test_idx)`
+/// tuples.
+///
+/// >>> import inferust
+/// >>> folds = inferust.k_fold_split(100, k=5, shuffle=True, seed=0)
+#[pyfunction]
+#[pyo3(signature = (n, k, shuffle=false, seed=0))]
+fn k_fold_split(
+    n: usize,
+    k: usize,
+    shuffle: bool,
+    seed: u64,
+) -> PyResult<Vec<(Vec<usize>, Vec<usize>)>> {
+    ::inferust::evaluation::k_fold_split(n, k, shuffle, seed).map_err(to_py_err)
+}
+
+/// Split `n` observation indices into train/test index sets, matching
+/// `sklearn.model_selection.train_test_split`.
+///
+/// >>> import inferust
+/// >>> train_idx, test_idx = inferust.train_test_split(100, test_fraction=0.2, shuffle=True, seed=0)
+#[pyfunction]
+#[pyo3(signature = (n, test_fraction=0.25, shuffle=false, seed=0))]
+fn train_test_split(
+    n: usize,
+    test_fraction: f64,
+    shuffle: bool,
+    seed: u64,
+) -> PyResult<(Vec<usize>, Vec<usize>)> {
+    ::inferust::evaluation::train_test_split(n, test_fraction, shuffle, seed).map_err(to_py_err)
+}
+
+/// Bootstrap percentile confidence interval for an arbitrary statistic,
+/// matching `scipy.stats.bootstrap` in spirit.
+///
+/// `statistic` is a Python callable `f(sample: list[float]) -> float`.
+///
+/// >>> import inferust
+/// >>> inferust.bootstrap_statistic_interval(data, lambda s: sum(s) / len(s), resamples=2000, alpha=0.05, seed=0)
+#[pyfunction]
+#[pyo3(signature = (data, statistic, resamples=2000, alpha=0.05, seed=0))]
+fn bootstrap_statistic_interval(
+    py: Python<'_>,
+    data: Vec<f64>,
+    statistic: PyObject,
+    resamples: usize,
+    alpha: f64,
+    seed: u64,
+) -> PyResult<BootstrapIntervalResult> {
+    let call = |sample: &[f64]| -> f64 {
+        statistic
+            .call1(py, (sample.to_vec(),))
+            .and_then(|v| v.extract::<f64>(py))
+            .expect("statistic callable must return a float")
+    };
+    let result =
+        ::inferust::evaluation::bootstrap_statistic_interval(&data, call, resamples, alpha, seed)
+            .map_err(to_py_err)?;
+    Ok(BootstrapIntervalResult {
+        estimate: result.estimate,
+        lower: result.lower,
+        upper: result.upper,
+    })
+}
+
+/// Two-sample permutation test for a difference-in-statistic null
+/// hypothesis, matching `scipy.stats.permutation_test` in spirit. Returns
+/// `(observed_statistic, p_value)`.
+///
+/// `statistic` is a Python callable `f(a: list[float], b: list[float]) -> float`.
+///
+/// >>> import inferust
+/// >>> stat, p = inferust.permutation_test(a, b, lambda x, y: sum(x)/len(x) - sum(y)/len(y), n_permutations=2000, seed=0)
+#[pyfunction]
+#[pyo3(signature = (group_a, group_b, statistic, n_permutations=2000, seed=0))]
+fn permutation_test(
+    py: Python<'_>,
+    group_a: Vec<f64>,
+    group_b: Vec<f64>,
+    statistic: PyObject,
+    n_permutations: usize,
+    seed: u64,
+) -> PyResult<(f64, f64)> {
+    let call = |a: &[f64], b: &[f64]| -> f64 {
+        statistic
+            .call1(py, (a.to_vec(), b.to_vec()))
+            .and_then(|v| v.extract::<f64>(py))
+            .expect("statistic callable must return a float")
+    };
+    ::inferust::evaluation::permutation_test(&group_a, &group_b, call, n_permutations, seed)
+        .map_err(to_py_err)
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Automatic ARIMA order selection
+// ═══════════════════════════════════════════════════════════════════════
+
+fn arima_result_from_rust(result: ::inferust::time_series::ArimaResult) -> ArimaResult {
+    ArimaResult {
+        intercept: result.intercept,
+        ar_coefficients: result.ar_coefficients.clone(),
+        ma_coefficients: result.ma_coefficients.clone(),
+        fitted_values: result.fitted_values.clone(),
+        residuals: result.residuals.clone(),
+        sigma2: result.sigma2,
+        log_likelihood: result.log_likelihood,
+        aic: result.aic,
+        bic: result.bic,
+        n: result.n,
+        p: result.p,
+        d: result.d,
+        q: result.q,
+        inner: result,
+    }
+}
+
+/// Result of an [`auto_arima`] order search.
+#[pyclass(module = "inferust")]
+struct AutoArimaResult {
+    #[pyo3(get)]
+    best_order: (usize, usize, usize),
+    #[pyo3(get)]
+    best_fit: Py<ArimaResult>,
+    #[pyo3(get)]
+    candidates: Vec<((usize, usize, usize), f64)>,
+}
+
+/// Automatic `(p, d, q)` order selection for [`Arima`], matching
+/// `pmdarima.auto_arima` / R's `forecast::auto.arima` in spirit: `d` is
+/// chosen via repeated ADF testing, then `p` and `q` are chosen by an
+/// exhaustive AIC/BIC grid search (not a stepwise heuristic).
+///
+/// `criterion` is `"aic"` (default) or `"bic"`.
+///
+/// >>> import inferust
+/// >>> result = inferust.auto_arima(y, max_p=5, max_d=2, max_q=5, criterion="aic")
+/// >>> result.best_order
+#[pyfunction]
+#[pyo3(signature = (y, max_p=5, max_d=2, max_q=5, criterion="aic"))]
+fn auto_arima(
+    py: Python<'_>,
+    y: Vec<f64>,
+    max_p: usize,
+    max_d: usize,
+    max_q: usize,
+    criterion: &str,
+) -> PyResult<AutoArimaResult> {
+    use ::inferust::time_series::InformationCriterion;
+    let criterion = match criterion {
+        "aic" => InformationCriterion::Aic,
+        "bic" => InformationCriterion::Bic,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "criterion must be \"aic\" or \"bic\", got {other:?}"
+            )));
+        }
+    };
+    let result = ::inferust::time_series::auto_arima(&y, max_p, max_d, max_q, criterion)
+        .map_err(to_py_err)?;
+    Ok(AutoArimaResult {
+        best_order: result.best_order,
+        best_fit: Py::new(py, arima_result_from_rust(result.best_fit))?,
+        candidates: result.candidates.clone(),
+    })
+}
+
 #[pymodule]
 fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Ols>()?;
@@ -6981,6 +7768,7 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GlmmBinomial>()?;
     m.add_class::<GlmmPoisson>()?;
     m.add_class::<GlmmGamma>()?;
+    m.add_class::<GlmmNegativeBinomial>()?;
     m.add_class::<GlmmResult>()?;
     m.add_class::<GlmmSlopeResult>()?;
     m.add_class::<Gee>()?;
@@ -7129,5 +7917,24 @@ fn inferust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(residual_plot_svg, m)?)?;
     m.add_function(wrap_pyfunction!(acf_plot_svg, m)?)?;
     m.add_class::<Plot>()?;
+    m.add_class::<AftResult>()?;
+    m.add_class::<AftRegression>()?;
+    m.add_class::<PlsResult>()?;
+    m.add_class::<PlsRegression>()?;
+    m.add_class::<KMeansResult>()?;
+    m.add_class::<KMeans>()?;
+    m.add_class::<AgglomerativeResult>()?;
+    m.add_class::<AgglomerativeClustering>()?;
+    m.add_class::<DecisionTreeResult>()?;
+    m.add_class::<DecisionTreeRegressor>()?;
+    m.add_class::<DecisionTreeClassifier>()?;
+    m.add_class::<RandomForestResult>()?;
+    m.add_class::<RandomForest>()?;
+    m.add_function(wrap_pyfunction!(k_fold_split, m)?)?;
+    m.add_function(wrap_pyfunction!(train_test_split, m)?)?;
+    m.add_function(wrap_pyfunction!(bootstrap_statistic_interval, m)?)?;
+    m.add_function(wrap_pyfunction!(permutation_test, m)?)?;
+    m.add_class::<AutoArimaResult>()?;
+    m.add_function(wrap_pyfunction!(auto_arima, m)?)?;
     Ok(())
 }
