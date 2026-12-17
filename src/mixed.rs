@@ -782,7 +782,7 @@ fn profile_reml_random_intercept(
 /// fit below. `statsmodels` has no GLMM at all (an open feature request);
 /// the `glmm` Rust crate has one, so this closes that specific competitive
 /// gap rather than being plain GLM/LMM parity work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum GlmmFamily {
     /// Canonical logit link: `mu = 1/(1+exp(-eta))`, `V(mu) = mu(1-mu)`.
     Binomial,
@@ -792,6 +792,12 @@ enum GlmmFamily {
     /// reciprocal, but log keeps `mu` positive everywhere and matches
     /// `glm::Gamma`'s default link), `mu = exp(eta)`, `V(mu) = mu^2`.
     Gamma,
+    /// Log link, NB2 variance `V(mu) = mu + alpha*mu^2` (matching
+    /// `glm::NegativeBinomial`'s default parametrization). `alpha` is held
+    /// fixed for one PQL fit; [`GlmmNegativeBinomial`] re-estimates it by
+    /// alternating with the PQL fit, the same scheme the non-mixed
+    /// [`crate::discrete::NegativeBinomial`] uses for its own alpha.
+    NegativeBinomial { alpha: f64 },
 }
 
 impl GlmmFamily {
@@ -803,7 +809,7 @@ impl GlmmFamily {
                 let mu = mu.clamp(1e-10, 1.0 - 1e-10);
                 (mu, mu * (1.0 - mu))
             }
-            GlmmFamily::Poisson | GlmmFamily::Gamma => {
+            GlmmFamily::Poisson | GlmmFamily::Gamma | GlmmFamily::NegativeBinomial { .. } => {
                 let mu = eta.clamp(-700.0, 700.0).exp().max(1e-10);
                 (mu, mu)
             }
@@ -811,12 +817,15 @@ impl GlmmFamily {
     }
 
     /// GLM variance function `V(mu)` (dispersion is treated as 1, as for
-    /// the other canonical-dispersion-free families already fit here).
+    /// the other canonical-dispersion-free families already fit here,
+    /// except NegativeBinomial, whose overdispersion is captured by `alpha`
+    /// directly in `V(mu)` rather than by a separate dispersion parameter).
     fn variance(&self, mu: f64) -> f64 {
         match self {
             GlmmFamily::Binomial => mu * (1.0 - mu),
             GlmmFamily::Poisson => mu,
             GlmmFamily::Gamma => mu * mu,
+            GlmmFamily::NegativeBinomial { alpha } => mu + alpha * mu * mu,
         }
     }
 
@@ -875,6 +884,13 @@ fn validate_glmm_response(family: GlmmFamily, y: &[f64]) -> Result<()> {
                 )));
             }
         }
+        GlmmFamily::NegativeBinomial { .. } => {
+            if let Some(v) = y.iter().find(|v| **v < 0.0 || !v.is_finite()) {
+                return Err(InferustError::InvalidInput(format!(
+                    "GLMM NegativeBinomial requires finite, non-negative counts, got {v}"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -901,6 +917,10 @@ pub struct GlmmResult {
     pub group_count: usize,
     /// Number of outer PQL iterations used.
     pub iterations: usize,
+    /// NegativeBinomial's `alpha` dispersion parameter (`1.0`, a no-op
+    /// placeholder, for every other family, whose dispersion this crate
+    /// treats as fixed at 1).
+    pub dispersion: f64,
 }
 
 /// Result of a [`GlmmBinomial`] or [`GlmmPoisson`] random-intercept +
@@ -919,6 +939,8 @@ pub struct GlmmSlopeResult {
     pub variance_slope: f64,
     pub group_count: usize,
     pub iterations: usize,
+    /// See [`GlmmResult::dispersion`].
+    pub dispersion: f64,
 }
 
 /// Random-intercept + random-slope PQL fit (independent `b_i ~ N(0,σ²_b)`,
@@ -1176,6 +1198,7 @@ fn fit_glmm_random_intercept_slope(
         variance_slope: sigma2_u,
         group_count: q,
         iterations,
+        dispersion: 1.0,
     })
 }
 
@@ -1384,6 +1407,7 @@ fn fit_glmm_random_intercept(
         variance_random: sigma2_b,
         group_count: q,
         iterations,
+        dispersion: 1.0,
     })
 }
 
@@ -1612,9 +1636,179 @@ impl GlmmGamma {
     }
 }
 
+/// Method-of-moments re-estimate of NB2's `alpha` dispersion from a fit's
+/// Pearson residuals, mirroring (in simplified, non-ML form) the alternating
+/// scheme the non-mixed [`crate::discrete::NegativeBinomial`] uses for its
+/// own alpha: `alpha = mean[(y - mu)^2 - mu] / mean[mu^2]`, clamped to stay
+/// positive.
+fn moment_alpha(y: &[f64], mu: &[f64]) -> f64 {
+    let n = y.len().max(1) as f64;
+    let numerator: f64 = y
+        .iter()
+        .zip(mu.iter())
+        .map(|(yi, mui)| (yi - mui).powi(2) - mui)
+        .sum::<f64>()
+        / n;
+    let denominator: f64 = mu.iter().map(|mui| mui * mui).sum::<f64>() / n;
+    if denominator <= 1e-12 {
+        1e-6
+    } else {
+        (numerator / denominator).max(1e-6)
+    }
+}
+
+/// Negative binomial (NB2) GLMM with a random intercept, fit by alternating
+/// PQL (fixed/random effects given `alpha`) with a method-of-moments update
+/// of `alpha` given the current fit, matching `glmm::NegativeBinomial` /
+/// (in spirit) `statsmodels`'s NB2 dispersion handling. `statsmodels` and
+/// the `glmm` crate both lack a *mixed* negative-binomial model, so this
+/// closes that gap rather than being parity work for an existing one.
+#[derive(Debug, Clone)]
+pub struct GlmmNegativeBinomial {
+    max_iter: usize,
+    alpha_iter: usize,
+    feature_names: Vec<String>,
+    alpha: Option<f64>,
+}
+
+impl Default for GlmmNegativeBinomial {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GlmmNegativeBinomial {
+    pub fn new() -> Self {
+        Self {
+            max_iter: 25,
+            alpha_iter: 8,
+            feature_names: Vec::new(),
+            alpha: None,
+        }
+    }
+
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Fix `alpha` instead of re-estimating it from the data.
+    pub fn with_alpha(mut self, alpha: f64) -> Self {
+        self.alpha = Some(alpha);
+        self
+    }
+
+    /// Fit with a single random intercept per group. `y` must be finite,
+    /// non-negative counts.
+    pub fn fit_random_intercept(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+    ) -> Result<GlmmResult> {
+        if let Some(alpha) = self.alpha {
+            let mut result = fit_glmm_random_intercept(
+                GlmmFamily::NegativeBinomial { alpha },
+                x,
+                y,
+                groups,
+                &self.feature_names,
+                self.max_iter,
+            )?;
+            result.dispersion = alpha;
+            return Ok(result);
+        }
+        let mut alpha = 1.0_f64;
+        let mut result = fit_glmm_random_intercept(
+            GlmmFamily::NegativeBinomial { alpha },
+            x,
+            y,
+            groups,
+            &self.feature_names,
+            self.max_iter,
+        )?;
+        for _ in 1..self.alpha_iter.max(1) {
+            let new_alpha = moment_alpha(y, &result.fitted_values);
+            if (new_alpha - alpha).abs() < 1e-6 * alpha.max(1.0) {
+                alpha = new_alpha;
+                break;
+            }
+            alpha = new_alpha;
+            result = fit_glmm_random_intercept(
+                GlmmFamily::NegativeBinomial { alpha },
+                x,
+                y,
+                groups,
+                &self.feature_names,
+                self.max_iter,
+            )?;
+        }
+        result.dispersion = alpha;
+        Ok(result)
+    }
+
+    /// Fit with a random intercept and a random slope on `x`'s
+    /// `slope_col`-th column. See [`GlmmBinomial::fit_random_intercept_slope`].
+    pub fn fit_random_intercept_slope(
+        &self,
+        x: &[Vec<f64>],
+        y: &[f64],
+        groups: &[usize],
+        slope_col: usize,
+    ) -> Result<GlmmSlopeResult> {
+        if let Some(alpha) = self.alpha {
+            let mut result = fit_glmm_random_intercept_slope(
+                GlmmFamily::NegativeBinomial { alpha },
+                x,
+                y,
+                groups,
+                slope_col,
+                &self.feature_names,
+                self.max_iter,
+            )?;
+            result.dispersion = alpha;
+            return Ok(result);
+        }
+        let mut alpha = 1.0_f64;
+        let mut result = fit_glmm_random_intercept_slope(
+            GlmmFamily::NegativeBinomial { alpha },
+            x,
+            y,
+            groups,
+            slope_col,
+            &self.feature_names,
+            self.max_iter,
+        )?;
+        for _ in 1..self.alpha_iter.max(1) {
+            let new_alpha = moment_alpha(y, &result.fitted_values);
+            if (new_alpha - alpha).abs() < 1e-6 * alpha.max(1.0) {
+                alpha = new_alpha;
+                break;
+            }
+            alpha = new_alpha;
+            result = fit_glmm_random_intercept_slope(
+                GlmmFamily::NegativeBinomial { alpha },
+                x,
+                y,
+                groups,
+                slope_col,
+                &self.feature_names,
+                self.max_iter,
+            )?;
+        }
+        result.dispersion = alpha;
+        Ok(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GlmmBinomial, GlmmGamma, GlmmPoisson, MixedLinearModel};
+    use super::{GlmmBinomial, GlmmGamma, GlmmNegativeBinomial, GlmmPoisson, MixedLinearModel};
 
     /// Minimal deterministic xorshift64 PRNG, used only so the GLMM
     /// recovery tests below don't need a `rand` dependency.
@@ -1630,6 +1824,34 @@ mod tests {
             let u1 = self.next_u01().max(1e-12);
             let u2 = self.next_u01();
             (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+        }
+        /// Marsaglia-Tsang gamma sampler (shape >= 1, unit scale).
+        fn gamma(&mut self, shape: f64) -> f64 {
+            let d = shape - 1.0 / 3.0;
+            let c = 1.0 / (9.0 * d).sqrt();
+            loop {
+                let x = self.standard_normal();
+                let v = (1.0 + c * x).powi(3);
+                if v <= 0.0 {
+                    continue;
+                }
+                let u = self.next_u01();
+                if u.ln() < 0.5 * x * x + d - d * v + d * v.ln() {
+                    return d * v;
+                }
+            }
+        }
+        fn poisson(&mut self, lambda: f64) -> u64 {
+            let l = (-lambda).exp();
+            let mut k = 0u64;
+            let mut p = 1.0;
+            loop {
+                k += 1;
+                p *= self.next_u01();
+                if p <= l {
+                    return k - 1;
+                }
+            }
         }
     }
 
@@ -1899,6 +2121,74 @@ mod tests {
         for se in &fit.std_errors {
             assert!(*se > 0.0 && se.is_finite());
         }
+    }
+
+    #[test]
+    fn glmm_negative_binomial_recovers_true_parameters() {
+        let mut rng = Xorshift64(777);
+        let alpha_true = 0.5_f64;
+        let n_groups = 15;
+        let per_group = 20;
+        let beta0 = 1.0;
+        let beta1 = 0.3;
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        let mut groups = Vec::new();
+        for g in 0..n_groups {
+            let b_g = rng.standard_normal() * 0.4;
+            for _ in 0..per_group {
+                let xi = rng.next_u01() * 4.0 - 2.0;
+                let eta = beta0 + beta1 * xi + b_g;
+                let mu = eta.exp();
+                let gamma_shape = 1.0 / alpha_true;
+                let gamma_scale = mu * alpha_true;
+                let lambda = rng.gamma(gamma_shape) * gamma_scale;
+                let yi = rng.poisson(lambda.max(1e-6));
+                x.push(vec![xi]);
+                y.push(yi as f64);
+                groups.push(g);
+            }
+        }
+
+        let fit = GlmmNegativeBinomial::new()
+            .fit_random_intercept(&x, &y, &groups)
+            .expect("GLMM NegativeBinomial fit failed");
+
+        assert_eq!(fit.group_count, n_groups);
+        assert!((fit.coefficients[0] - beta0).abs() < 0.3);
+        assert!((fit.coefficients[1] - beta1).abs() < 0.3);
+        assert!(fit.dispersion > 0.0 && fit.dispersion.is_finite());
+        assert!((fit.dispersion - alpha_true).abs() < 0.5);
+    }
+
+    #[test]
+    fn glmm_negative_binomial_with_fixed_alpha_reports_it() {
+        let x = vec![
+            vec![0.0],
+            vec![1.0],
+            vec![2.0],
+            vec![0.0],
+            vec![1.0],
+            vec![2.0],
+        ];
+        let y = vec![3.0, 5.0, 8.0, 4.0, 6.0, 9.0];
+        let groups = vec![0, 0, 0, 1, 1, 1];
+        let fit = GlmmNegativeBinomial::new()
+            .with_alpha(0.3)
+            .fit_random_intercept(&x, &y, &groups)
+            .expect("GLMM NegativeBinomial fit failed");
+        assert_eq!(fit.dispersion, 0.3);
+    }
+
+    #[test]
+    fn glmm_negative_binomial_rejects_negative_counts() {
+        let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0]];
+        let y = vec![1.0, -2.0, 3.0, 4.0];
+        let groups = vec![0, 0, 1, 1];
+        let err = GlmmNegativeBinomial::new()
+            .fit_random_intercept(&x, &y, &groups)
+            .unwrap_err();
+        assert!(err.to_string().contains("non-negative counts"));
     }
 
     #[test]

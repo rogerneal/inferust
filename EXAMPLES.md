@@ -140,8 +140,9 @@ tweedie.print_summary();
 A GLMM adds a random intercept (and optionally a random slope) per group to
 a GLM, for repeated/clustered binary or count outcomes — statsmodels has no
 GLMM at all, so this is a capability beyond what `statsmodels.MixedLM`
-(Gaussian-only) covers. `GlmmBinomial`, `GlmmPoisson`, and `GlmmGamma` share
-the same shape, fit via penalized quasi-likelihood (PQL):
+(Gaussian-only) covers. `GlmmBinomial`, `GlmmPoisson`, `GlmmGamma`, and
+`GlmmNegativeBinomial` share the same shape, fit via penalized
+quasi-likelihood (PQL):
 
 ```rust
 use inferust::mixed::GlmmBinomial;
@@ -163,8 +164,28 @@ println!("random-intercept variance: {}", glmm.variance_random);
 ```
 
 A random slope on a specific predictor column is available via
-`fit_random_intercept_slope(&x, &y, &groups, slope_col)` on any of the three
+`fit_random_intercept_slope(&x, &y, &groups, slope_col)` on any of the four
 `Glmm*` types.
+
+`GlmmNegativeBinomial` additionally estimates (or, via `.with_alpha(a)`,
+fixes) the NB2 overdispersion parameter, reported as `.dispersion` on the
+result (`1.0` for the other three families, whose dispersion this crate
+treats as fixed):
+
+```rust
+use inferust::mixed::GlmmNegativeBinomial;
+
+let counts = vec![3.0, 5.0, 8.0, 4.0, 6.0, 9.0];
+let x = vec![vec![0.0], vec![1.0], vec![2.0], vec![0.0], vec![1.0], vec![2.0]];
+let groups = vec![0, 0, 0, 1, 1, 1];
+
+let fit = GlmmNegativeBinomial::new()
+    .fit_random_intercept(&x, &counts, &groups)
+    .unwrap();
+
+println!("fixed effects: {:?}", fit.coefficients);
+println!("alpha (dispersion): {}", fit.dispersion);
+```
 
 ## Cox proportional hazards and tied event times
 
