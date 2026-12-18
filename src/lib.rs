@@ -123,6 +123,7 @@ pub mod pls;
 pub mod polars_bridge;
 pub mod post_estimation;
 pub mod power;
+pub mod preprocessing;
 pub mod proportion;
 pub mod regression;
 pub mod robust;

@@ -347,6 +347,344 @@ impl ElasticNet {
     }
 }
 
+/// One `(alpha, mean_squared_error)` pair from a cross-validation grid
+/// search, as returned in [`RidgeCvResult::cv_scores`] etc.
+pub type CvScore = (f64, f64);
+
+/// Output of [`RidgeCV::fit`] / [`LassoCV::fit`]: the model refit on the
+/// full dataset at the best `alpha` found by cross-validation, plus the
+/// grid search's own scores.
+#[derive(Debug, Clone)]
+pub struct RegularizedCvResult {
+    /// The fit at the selected `alpha` (and, for elastic net, `l1_ratio`),
+    /// on the *full* dataset — not one of the CV folds.
+    pub result: RegularizedResult,
+    /// The regularization strength selected by cross-validation.
+    pub alpha: f64,
+    /// The L1 ratio selected by cross-validation (fixed at `0.0` for
+    /// [`RidgeCV`], `1.0` for [`LassoCV`]).
+    pub l1_ratio: f64,
+    /// Mean cross-validated MSE for every `alpha` tried, in the order
+    /// given (for [`ElasticNetCV`], at the selected `l1_ratio`).
+    pub cv_scores: Vec<CvScore>,
+}
+
+fn predict_with_coefficients(
+    coefficients: &[f64],
+    x: &[Vec<f64>],
+    has_intercept: bool,
+) -> Vec<f64> {
+    let offset = if has_intercept { 1 } else { 0 };
+    x.iter()
+        .map(|row| {
+            let mut pred = if has_intercept { coefficients[0] } else { 0.0 };
+            for (j, &v) in row.iter().enumerate() {
+                pred += coefficients[offset + j] * v;
+            }
+            pred
+        })
+        .collect()
+}
+
+fn mean_cv_mse<F>(
+    x: &[Vec<f64>],
+    y: &[f64],
+    folds: &[(Vec<usize>, Vec<usize>)],
+    has_intercept: bool,
+    fit_fold: F,
+) -> Result<f64>
+where
+    F: Fn(&[Vec<f64>], &[f64]) -> Result<Vec<f64>>,
+{
+    let mut total = 0.0;
+    for (train_idx, test_idx) in folds {
+        let x_train: Vec<Vec<f64>> = train_idx.iter().map(|&i| x[i].clone()).collect();
+        let y_train: Vec<f64> = train_idx.iter().map(|&i| y[i]).collect();
+        let x_test: Vec<Vec<f64>> = test_idx.iter().map(|&i| x[i].clone()).collect();
+        let y_test: Vec<f64> = test_idx.iter().map(|&i| y[i]).collect();
+        let coefficients = fit_fold(&x_train, &y_train)?;
+        let preds = predict_with_coefficients(&coefficients, &x_test, has_intercept);
+        let mse: f64 = preds
+            .iter()
+            .zip(y_test.iter())
+            .map(|(p, a)| (p - a).powi(2))
+            .sum::<f64>()
+            / y_test.len() as f64;
+        total += mse;
+    }
+    Ok(total / folds.len() as f64)
+}
+
+fn best_alpha(scores: &[CvScore]) -> f64 {
+    scores
+        .iter()
+        .copied()
+        .fold((f64::NAN, f64::INFINITY), |best, (a, m)| {
+            if m < best.1 {
+                (a, m)
+            } else {
+                best
+            }
+        })
+        .0
+}
+
+/// Ridge regression with the regularization strength chosen by k-fold
+/// cross-validation, matching `sklearn.linear_model.RidgeCV`.
+///
+/// ```
+/// use inferust::regression::RidgeCV;
+///
+/// let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0], vec![5.0], vec![6.0], vec![7.0], vec![8.0]];
+/// let y = vec![2.1, 3.9, 6.2, 7.8, 10.1, 12.0, 13.9, 16.1];
+/// let fit = RidgeCV::new(vec![0.01, 0.1, 1.0, 10.0]).fit(&x, &y).unwrap();
+/// assert!(fit.alpha > 0.0);
+/// ```
+#[derive(Debug, Clone)]
+pub struct RidgeCV {
+    alphas: Vec<f64>,
+    k_folds: usize,
+    seed: u64,
+    feature_names: Vec<String>,
+}
+
+impl RidgeCV {
+    /// `alphas` is the candidate grid to search.
+    pub fn new(alphas: Vec<f64>) -> Self {
+        Self {
+            alphas,
+            k_folds: 5,
+            seed: 0,
+            feature_names: Vec::new(),
+        }
+    }
+
+    /// Number of cross-validation folds (default 5).
+    pub fn k_folds(mut self, k: usize) -> Self {
+        self.k_folds = k;
+        self
+    }
+
+    /// Seed for the fold shuffle (default 0).
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Supply custom feature names for the final refit.
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    /// Searches `alphas` by cross-validation, then refits `Ridge` at the
+    /// best one on the full dataset.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<RegularizedCvResult> {
+        if self.alphas.is_empty() {
+            return Err(InferustError::InvalidInput(
+                "alphas must not be empty".into(),
+            ));
+        }
+        let folds = crate::evaluation::k_fold_split(x.len(), self.k_folds, true, self.seed)?;
+        let mut cv_scores = Vec::with_capacity(self.alphas.len());
+        for &alpha in &self.alphas {
+            let mse = mean_cv_mse(x, y, &folds, true, |xt, yt| {
+                Ok(Ridge::new(alpha).fit(xt, yt)?.coefficients)
+            })?;
+            cv_scores.push((alpha, mse));
+        }
+        let alpha = best_alpha(&cv_scores);
+        let result = Ridge::new(alpha)
+            .with_feature_names(self.feature_names.clone())
+            .fit(x, y)?;
+        Ok(RegularizedCvResult {
+            result,
+            alpha,
+            l1_ratio: 0.0,
+            cv_scores,
+        })
+    }
+}
+
+/// Lasso regression with the regularization strength chosen by k-fold
+/// cross-validation, matching `sklearn.linear_model.LassoCV`.
+#[derive(Debug, Clone)]
+pub struct LassoCV {
+    alphas: Vec<f64>,
+    k_folds: usize,
+    seed: u64,
+    max_iter: usize,
+    feature_names: Vec<String>,
+}
+
+impl LassoCV {
+    /// `alphas` is the candidate grid to search.
+    pub fn new(alphas: Vec<f64>) -> Self {
+        Self {
+            alphas,
+            k_folds: 5,
+            seed: 0,
+            max_iter: 5000,
+            feature_names: Vec::new(),
+        }
+    }
+
+    /// Number of cross-validation folds (default 5).
+    pub fn k_folds(mut self, k: usize) -> Self {
+        self.k_folds = k;
+        self
+    }
+
+    /// Seed for the fold shuffle (default 0).
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Maximum coordinate-descent sweeps per fit (default 5000).
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Supply custom feature names for the final refit.
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    /// Searches `alphas` by cross-validation, then refits `Lasso` at the
+    /// best one on the full dataset.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<RegularizedCvResult> {
+        if self.alphas.is_empty() {
+            return Err(InferustError::InvalidInput(
+                "alphas must not be empty".into(),
+            ));
+        }
+        let folds = crate::evaluation::k_fold_split(x.len(), self.k_folds, true, self.seed)?;
+        let mut cv_scores = Vec::with_capacity(self.alphas.len());
+        for &alpha in &self.alphas {
+            let mse = mean_cv_mse(x, y, &folds, true, |xt, yt| {
+                Ok(Lasso::new(alpha)
+                    .max_iter(self.max_iter)
+                    .fit(xt, yt)?
+                    .coefficients)
+            })?;
+            cv_scores.push((alpha, mse));
+        }
+        let alpha = best_alpha(&cv_scores);
+        let result = Lasso::new(alpha)
+            .max_iter(self.max_iter)
+            .with_feature_names(self.feature_names.clone())
+            .fit(x, y)?;
+        Ok(RegularizedCvResult {
+            result,
+            alpha,
+            l1_ratio: 1.0,
+            cv_scores,
+        })
+    }
+}
+
+/// Elastic net regression with both the regularization strength and the
+/// L1/L2 mix chosen by k-fold cross-validation, matching
+/// `sklearn.linear_model.ElasticNetCV`.
+#[derive(Debug, Clone)]
+pub struct ElasticNetCV {
+    alphas: Vec<f64>,
+    l1_ratios: Vec<f64>,
+    k_folds: usize,
+    seed: u64,
+    max_iter: usize,
+    feature_names: Vec<String>,
+}
+
+impl ElasticNetCV {
+    /// `alphas` and `l1_ratios` are the candidate grids to search (every
+    /// combination of the two is tried).
+    pub fn new(alphas: Vec<f64>, l1_ratios: Vec<f64>) -> Self {
+        Self {
+            alphas,
+            l1_ratios,
+            k_folds: 5,
+            seed: 0,
+            max_iter: 5000,
+            feature_names: Vec::new(),
+        }
+    }
+
+    /// Number of cross-validation folds (default 5).
+    pub fn k_folds(mut self, k: usize) -> Self {
+        self.k_folds = k;
+        self
+    }
+
+    /// Seed for the fold shuffle (default 0).
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Maximum coordinate-descent sweeps per fit (default 5000).
+    pub fn max_iter(mut self, max_iter: usize) -> Self {
+        self.max_iter = max_iter;
+        self
+    }
+
+    /// Supply custom feature names for the final refit.
+    pub fn with_feature_names(mut self, names: Vec<String>) -> Self {
+        self.feature_names = names;
+        self
+    }
+
+    /// Searches every `(alpha, l1_ratio)` combination by cross-validation,
+    /// then refits `ElasticNet` at the best one on the full dataset.
+    /// [`RegularizedCvResult::cv_scores`] holds the `alpha` sweep at the
+    /// selected `l1_ratio` only.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<RegularizedCvResult> {
+        if self.alphas.is_empty() || self.l1_ratios.is_empty() {
+            return Err(InferustError::InvalidInput(
+                "alphas and l1_ratios must not be empty".into(),
+            ));
+        }
+        let folds = crate::evaluation::k_fold_split(x.len(), self.k_folds, true, self.seed)?;
+        let mut best: Option<(f64, f64, f64)> = None; // (alpha, l1_ratio, mse)
+        let mut scores_by_l1_ratio: Vec<(f64, Vec<CvScore>)> = Vec::new();
+        for &l1_ratio in &self.l1_ratios {
+            let mut cv_scores = Vec::with_capacity(self.alphas.len());
+            for &alpha in &self.alphas {
+                let mse = mean_cv_mse(x, y, &folds, true, |xt, yt| {
+                    Ok(ElasticNet::new(alpha, l1_ratio)
+                        .max_iter(self.max_iter)
+                        .fit(xt, yt)?
+                        .coefficients)
+                })?;
+                cv_scores.push((alpha, mse));
+                if best.is_none_or(|(_, _, best_mse)| mse < best_mse) {
+                    best = Some((alpha, l1_ratio, mse));
+                }
+            }
+            scores_by_l1_ratio.push((l1_ratio, cv_scores));
+        }
+        let (alpha, l1_ratio, _) = best.expect("at least one alpha/l1_ratio pair was tried");
+        let cv_scores = scores_by_l1_ratio
+            .into_iter()
+            .find(|(l, _)| *l == l1_ratio)
+            .map(|(_, scores)| scores)
+            .unwrap_or_default();
+        let result = ElasticNet::new(alpha, l1_ratio)
+            .max_iter(self.max_iter)
+            .with_feature_names(self.feature_names.clone())
+            .fit(x, y)?;
+        Ok(RegularizedCvResult {
+            result,
+            alpha,
+            l1_ratio,
+            cv_scores,
+        })
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fit_elastic_net(
     x: &[Vec<f64>],
@@ -653,5 +991,63 @@ mod tests {
         let (x, _) = fixture();
         let y = vec![1.0, 2.0, 3.0];
         assert!(Ridge::new(0.1).fit(&x, &y).is_err());
+    }
+
+    fn cv_fixture() -> (Vec<Vec<f64>>, Vec<f64>) {
+        let x: Vec<Vec<f64>> = (1..=40)
+            .map(|i| vec![i as f64 / 5.0, (i as f64 / 5.0).sin()])
+            .collect();
+        let y: Vec<f64> = x.iter().map(|r| 3.0 + 2.0 * r[0] - 0.5 * r[1]).collect();
+        (x, y)
+    }
+
+    #[test]
+    fn ridge_cv_selects_the_smallest_alpha_on_near_noiseless_data() {
+        let (x, y) = cv_fixture();
+        let fit = RidgeCV::new(vec![0.001, 0.01, 0.1, 1.0, 10.0])
+            .k_folds(5)
+            .seed(42)
+            .fit(&x, &y)
+            .unwrap();
+        assert_close(fit.alpha, 0.001, 1e-12);
+        assert_close(fit.result.coefficients[0], 3.0, 0.05);
+        assert_close(fit.result.coefficients[1], 2.0, 0.05);
+        assert_close(fit.result.coefficients[2], -0.5, 0.05);
+        assert_eq!(fit.cv_scores.len(), 5);
+    }
+
+    #[test]
+    fn lasso_cv_recovers_the_true_coefficients() {
+        let (x, y) = cv_fixture();
+        let fit = LassoCV::new(vec![0.001, 0.01, 0.1, 1.0, 10.0])
+            .k_folds(5)
+            .seed(42)
+            .fit(&x, &y)
+            .unwrap();
+        assert_close(fit.l1_ratio, 1.0, 1e-12);
+        assert_close(fit.result.coefficients[1], 2.0, 0.05);
+        assert_close(fit.result.coefficients[2], -0.5, 0.05);
+    }
+
+    #[test]
+    fn elastic_net_cv_searches_the_full_alpha_by_l1_ratio_grid() {
+        let (x, y) = cv_fixture();
+        let fit = ElasticNetCV::new(vec![0.001, 0.01, 0.1, 1.0, 10.0], vec![0.2, 0.5, 0.8])
+            .k_folds(5)
+            .seed(42)
+            .fit(&x, &y)
+            .unwrap();
+        assert!(fit.l1_ratio == 0.2 || fit.l1_ratio == 0.5 || fit.l1_ratio == 0.8);
+        assert_close(fit.result.coefficients[1], 2.0, 0.05);
+        assert_close(fit.result.coefficients[2], -0.5, 0.05);
+    }
+
+    #[test]
+    fn cv_estimators_reject_an_empty_grid() {
+        let (x, y) = cv_fixture();
+        assert!(RidgeCV::new(vec![]).fit(&x, &y).is_err());
+        assert!(LassoCV::new(vec![]).fit(&x, &y).is_err());
+        assert!(ElasticNetCV::new(vec![], vec![0.5]).fit(&x, &y).is_err());
+        assert!(ElasticNetCV::new(vec![0.1], vec![]).fit(&x, &y).is_err());
     }
 }

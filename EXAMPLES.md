@@ -206,6 +206,27 @@ let efron = CoxPh::new().efron_ties().fit(&times, &events, &x).unwrap();
 // breslow.coefficients and efron.coefficients differ whenever ties matter.
 ```
 
+Check the proportional-hazards assumption with Schoenfeld residuals, matching
+`lifelines.CoxPHFitter.compute_residuals(kind="schoenfeld")` / R's `cox.zph`:
+
+```rust
+use inferust::survival::CoxPh;
+
+let times = vec![5.0, 8.0, 8.0, 3.0, 8.0, 12.0];
+let events = vec![1, 1, 1, 1, 0, 1];
+let x = vec![vec![0.1], vec![0.4], vec![0.2], vec![0.9], vec![0.3], vec![0.5]];
+
+let cox = CoxPh::new().fit(&times, &events, &x).unwrap();
+let residuals = cox.schoenfeld_residuals(&times, &events, &x).unwrap();
+// One row per event (not per censored observation), one column per covariate.
+
+let tests = cox.proportional_hazards_test(&times, &events, &x).unwrap();
+for (covariate, (chi_sq, p_value)) in tests.iter().enumerate() {
+    // A small p-value flags a covariate whose effect changes over time.
+    println!("covariate {covariate}: chi_sq={chi_sq:.3}, p={p_value:.3}");
+}
+```
+
 ## Panel fixed and random effects
 
 ```rust
@@ -338,6 +359,28 @@ elastic_net.print_summary();
 ```
 
 Ridge is solved in closed form; Lasso and ElasticNet use cyclical coordinate descent with soft-thresholding. None of the three penalize the intercept (the scikit-learn/glmnet convention) -  see the `regression::regularized` module docs for the exact objective and how to reproduce it in `statsmodels.OLS().fit_regularized()`.
+
+Let cross-validation pick the regularization strength instead of choosing it
+by hand, matching scikit-learn's `RidgeCV`/`LassoCV`/`ElasticNetCV`:
+
+```rust
+use inferust::regression::{ElasticNetCV, LassoCV, RidgeCV};
+
+let alphas = vec![0.001, 0.01, 0.1, 1.0, 10.0];
+
+let ridge_cv = RidgeCV::new(alphas.clone()).k_folds(5).fit(&x, &y).unwrap();
+let lasso_cv = LassoCV::new(alphas.clone()).k_folds(5).fit(&x, &y).unwrap();
+let enet_cv = ElasticNetCV::new(alphas, vec![0.2, 0.5, 0.8])
+    .k_folds(5)
+    .fit(&x, &y)
+    .unwrap();
+
+println!("ridge selected alpha = {}", ridge_cv.alpha);
+println!("elastic net selected alpha = {}, l1_ratio = {}", enet_cv.alpha, enet_cv.l1_ratio);
+// ridge_cv.result / lasso_cv.result / enet_cv.result are the usual
+// RegularizedResult, refit on the full data at the selected hyperparameters.
+// ridge_cv.cv_scores holds every (alpha, mean_cv_mse) pair that was tried.
+```
 
 ## Hypothesis tests
 
@@ -610,3 +653,51 @@ for (order, score) in &result.candidates {
 grid-searched up to the given maxima and ranked by AIC or BIC, matching
 `pmdarima.auto_arima` / R's `forecast::auto.arima` in spirit (an
 exhaustive grid search rather than their stepwise heuristic).
+
+## Classification metrics: ROC AUC, precision-recall, log loss, Brier score
+
+```rust
+use inferust::evaluation::{brier_score_loss, log_loss, precision_recall_curve, roc_auc_score, roc_curve};
+
+let y_true = vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+let scores = vec![0.1, 0.4, 0.35, 0.8, 0.65, 0.9, 0.2, 0.7];
+
+let auc = roc_auc_score(&y_true, &scores).unwrap();
+let curve = roc_curve(&y_true, &scores).unwrap();
+println!("AUC = {auc:.3} (curve also reports {:.3})", curve.auc);
+
+let pr = precision_recall_curve(&y_true, &scores).unwrap();
+println!("average precision = {:.3}", pr.average_precision);
+
+println!("log loss = {:.3}", log_loss(&y_true, &scores).unwrap());
+println!("brier score = {:.3}", brier_score_loss(&y_true, &scores).unwrap());
+```
+
+`scores` are predicted probabilities or decision scores for the positive
+(`1.0`) class. All five match `sklearn.metrics.{roc_auc_score, roc_curve,
+precision_recall_curve, average_precision_score, log_loss,
+brier_score_loss}` exactly, including `average_precision`'s step-function
+(not trapezoidal) integral of the precision-recall curve.
+
+## Feature scaling: StandardScaler and MinMaxScaler
+
+```rust
+use inferust::preprocessing::{MinMaxScaler, StandardScaler};
+
+let x_train = vec![vec![1.0, 10.0], vec![2.0, 20.0], vec![3.0, 30.0], vec![4.0, 40.0]];
+let x_test = vec![vec![2.5, 25.0]];
+
+let (scaler, x_train_scaled) = StandardScaler::fit_transform(&x_train).unwrap();
+let x_test_scaled = scaler.transform(&x_test).unwrap(); // reuses the training mean/std
+
+let (mm_scaler, x_train_mm) = MinMaxScaler::fit_transform(&x_train, (0.0, 1.0)).unwrap();
+let x_test_mm = mm_scaler.transform(&x_test).unwrap();
+let x_train_back = mm_scaler.inverse_transform(&x_train_mm).unwrap(); // round-trips exactly
+```
+
+Matches `sklearn.preprocessing.{StandardScaler, MinMaxScaler}`: `fit` learns
+per-column statistics from the training matrix only, and `transform` reuses
+them on new data (never recomputing from the new data itself, which would
+leak test-set information). `StandardScaler` uses population variance
+(`ddof=0`, scikit-learn's default); a zero-variance column gets `scale = 1.0`
+so `transform` just centers it instead of dividing by zero.
