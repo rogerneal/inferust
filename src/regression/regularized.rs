@@ -348,7 +348,7 @@ impl ElasticNet {
 }
 
 /// One `(alpha, mean_squared_error)` pair from a cross-validation grid
-/// search, as returned in [`RidgeCvResult::cv_scores`] etc.
+/// search, as returned in [`RegularizedCvResult::cv_scores`].
 pub type CvScore = (f64, f64);
 
 /// Output of [`RidgeCV::fit`] / [`LassoCV::fit`]: the model refit on the
