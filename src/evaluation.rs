@@ -102,6 +102,198 @@ pub fn confusion_matrix(
     Ok(matrix)
 }
 
+/// A point on the ROC curve, matching `sklearn.metrics.roc_curve`'s
+/// `(fpr, tpr, thresholds)` triplet, one point per element.
+#[derive(Debug, Clone)]
+pub struct RocCurve {
+    pub thresholds: Vec<f64>,
+    pub false_positive_rate: Vec<f64>,
+    pub true_positive_rate: Vec<f64>,
+    /// Area under the curve, via the trapezoidal rule.
+    pub auc: f64,
+}
+
+/// A point on the precision-recall curve, matching
+/// `sklearn.metrics.precision_recall_curve`.
+#[derive(Debug, Clone)]
+pub struct PrecisionRecallCurve {
+    pub thresholds: Vec<f64>,
+    pub precision: Vec<f64>,
+    pub recall: Vec<f64>,
+    /// Area under the precision-recall curve (average precision), via the
+    /// trapezoidal rule.
+    pub average_precision: f64,
+}
+
+/// Validates a binary (0/1) response and non-empty, equal-length inputs,
+/// shared by [`roc_curve`] and [`precision_recall_curve`].
+fn validate_binary_scores(y_true: &[f64], scores: &[f64]) -> Result<()> {
+    validate_same_len(y_true, scores)?;
+    if let Some(v) = y_true.iter().find(|v| **v != 0.0 && **v != 1.0) {
+        return Err(InferustError::InvalidInput(format!(
+            "y_true must be 0/1, got {v}"
+        )));
+    }
+    if y_true.iter().all(|&v| v == 0.0) || y_true.iter().all(|&v| v == 1.0) {
+        return Err(InferustError::InvalidInput(
+            "y_true must contain both classes".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Receiver operating characteristic curve and its area (AUC), matching
+/// `sklearn.metrics.roc_curve` / `roc_auc_score`.
+///
+/// `scores` are the predicted probabilities/decision scores for the
+/// positive (`1.0`) class.
+pub fn roc_curve(y_true: &[f64], scores: &[f64]) -> Result<RocCurve> {
+    validate_binary_scores(y_true, scores)?;
+    let n_pos = y_true.iter().filter(|&&v| v == 1.0).count() as f64;
+    let n_neg = y_true.len() as f64 - n_pos;
+
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap());
+
+    let mut thresholds = Vec::with_capacity(order.len() + 1);
+    let mut fpr = Vec::with_capacity(order.len() + 1);
+    let mut tpr = Vec::with_capacity(order.len() + 1);
+    thresholds.push(f64::INFINITY);
+    fpr.push(0.0);
+    tpr.push(0.0);
+
+    let mut tp = 0.0_f64;
+    let mut fp = 0.0_f64;
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i;
+        while j < order.len() && scores[order[j]] == scores[order[i]] {
+            if y_true[order[j]] == 1.0 {
+                tp += 1.0;
+            } else {
+                fp += 1.0;
+            }
+            j += 1;
+        }
+        thresholds.push(scores[order[i]]);
+        tpr.push(tp / n_pos);
+        fpr.push(fp / n_neg);
+        i = j;
+    }
+
+    let mut auc = 0.0;
+    for w in fpr.windows(2).zip(tpr.windows(2)) {
+        let (f, t) = w;
+        auc += (f[1] - f[0]) * (t[0] + t[1]) / 2.0;
+    }
+
+    Ok(RocCurve {
+        thresholds,
+        false_positive_rate: fpr,
+        true_positive_rate: tpr,
+        auc,
+    })
+}
+
+/// Area under the ROC curve alone, matching `sklearn.metrics.roc_auc_score`.
+pub fn roc_auc_score(y_true: &[f64], scores: &[f64]) -> Result<f64> {
+    roc_curve(y_true, scores).map(|c| c.auc)
+}
+
+/// Precision-recall curve and average precision, matching
+/// `sklearn.metrics.precision_recall_curve` / `average_precision_score`.
+pub fn precision_recall_curve(y_true: &[f64], scores: &[f64]) -> Result<PrecisionRecallCurve> {
+    validate_binary_scores(y_true, scores)?;
+    let n_pos = y_true.iter().filter(|&&v| v == 1.0).count() as f64;
+
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap());
+
+    // Built in order of decreasing score (strictest threshold first), so
+    // recall rises monotonically from 0 toward 1 as the threshold relaxes;
+    // the reverse of scikit-learn's own (increasing-threshold) ordering.
+    let mut thresholds = Vec::new();
+    let mut precision = vec![1.0];
+    let mut recall = vec![0.0];
+
+    let mut tp = 0.0_f64;
+    let mut fp = 0.0_f64;
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i;
+        while j < order.len() && scores[order[j]] == scores[order[i]] {
+            if y_true[order[j]] == 1.0 {
+                tp += 1.0;
+            } else {
+                fp += 1.0;
+            }
+            j += 1;
+        }
+        thresholds.push(scores[order[i]]);
+        precision.push(tp / (tp + fp));
+        recall.push(tp / n_pos);
+        i = j;
+    }
+
+    // Average precision, matching `sklearn.metrics.average_precision_score`:
+    // a step-function (not trapezoidal) integral, weighting each recall gap
+    // by the precision at the point *after* the gap (the more relaxed
+    // threshold, i.e. the higher-recall side), since precision is not
+    // generally monotonic in recall.
+    let mut average_precision = 0.0;
+    for k in 1..recall.len() {
+        average_precision += (recall[k] - recall[k - 1]) * precision[k];
+    }
+
+    // Drop the leading (recall=0, precision=1) sentinel from the returned
+    // curve itself; it was only scaffolding for the integral above.
+    precision.remove(0);
+    recall.remove(0);
+
+    Ok(PrecisionRecallCurve {
+        thresholds,
+        precision,
+        recall,
+        average_precision,
+    })
+}
+
+/// Binary cross-entropy (log) loss, matching `sklearn.metrics.log_loss`.
+/// `probabilities` are clipped to `[eps, 1 - eps]` before taking logs, as
+/// scikit-learn does, to avoid `-inf` on a perfectly confident wrong guess.
+pub fn log_loss(y_true: &[f64], probabilities: &[f64]) -> Result<f64> {
+    validate_binary_scores(y_true, probabilities)?;
+    let eps = 1e-15;
+    let n = y_true.len() as f64;
+    let sum: f64 = y_true
+        .iter()
+        .zip(probabilities.iter())
+        .map(|(&y, &p)| {
+            let p = p.clamp(eps, 1.0 - eps);
+            -(y * p.ln() + (1.0 - y) * (1.0 - p).ln())
+        })
+        .sum();
+    Ok(sum / n)
+}
+
+/// Brier score (mean squared error of predicted probabilities against the
+/// 0/1 outcome), matching `sklearn.metrics.brier_score_loss`.
+pub fn brier_score_loss(y_true: &[f64], probabilities: &[f64]) -> Result<f64> {
+    validate_same_len(y_true, probabilities)?;
+    if let Some(v) = y_true.iter().find(|v| **v != 0.0 && **v != 1.0) {
+        return Err(InferustError::InvalidInput(format!(
+            "y_true must be 0/1, got {v}"
+        )));
+    }
+    let n = y_true.len() as f64;
+    let sum: f64 = y_true
+        .iter()
+        .zip(probabilities.iter())
+        .map(|(&y, &p)| (p - y).powi(2))
+        .sum();
+    Ok(sum / n)
+}
+
 pub fn bootstrap_mean_interval(
     data: &[f64],
     resamples: usize,
@@ -496,5 +688,88 @@ mod tests {
         };
         let (_, p) = super::permutation_test(&a, &b, mean_diff, 2000, 2).unwrap();
         assert!(p > 0.1);
+    }
+
+    #[test]
+    fn roc_auc_score_matches_sklearn_reference() {
+        let y = vec![
+            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0,
+        ];
+        let scores = vec![
+            0.1, 0.4, 0.35, 0.8, 0.65, 0.9, 0.2, 0.3, 0.7, 0.5, 0.6, 0.45, 0.55, 0.75, 0.15,
+        ];
+        let auc = super::roc_auc_score(&y, &scores).unwrap();
+        assert!((auc - 0.767_857_142_857_142_9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn roc_auc_score_is_one_for_a_perfect_separator() {
+        let y = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let scores = vec![0.1, 0.2, 0.3, 0.7, 0.8, 0.9];
+        let auc = super::roc_auc_score(&y, &scores).unwrap();
+        assert!((auc - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn roc_auc_score_is_half_for_random_scores_tied_at_one_value() {
+        let y = vec![0.0, 1.0, 0.0, 1.0];
+        let scores = vec![0.5, 0.5, 0.5, 0.5];
+        let auc = super::roc_auc_score(&y, &scores).unwrap();
+        assert!((auc - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn roc_auc_score_rejects_a_single_class_response() {
+        let err = super::roc_auc_score(&[1.0, 1.0, 1.0], &[0.1, 0.5, 0.9]).unwrap_err();
+        assert!(format!("{err}").contains("both classes"));
+    }
+
+    #[test]
+    fn precision_recall_curve_average_precision_matches_sklearn_reference() {
+        let y = vec![
+            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0,
+        ];
+        let scores = vec![
+            0.1, 0.4, 0.35, 0.8, 0.65, 0.9, 0.2, 0.3, 0.7, 0.5, 0.6, 0.45, 0.55, 0.75, 0.15,
+        ];
+        let curve = super::precision_recall_curve(&y, &scores).unwrap();
+        assert!((curve.average_precision - 0.776_271_645_021_645).abs() < 1e-9);
+        assert_eq!(curve.precision.len(), curve.recall.len());
+    }
+
+    #[test]
+    fn log_loss_matches_sklearn_reference() {
+        let y = vec![
+            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0,
+        ];
+        let p = vec![
+            0.1, 0.4, 0.35, 0.8, 0.65, 0.9, 0.2, 0.3, 0.7, 0.5, 0.6, 0.45, 0.55, 0.75, 0.15,
+        ];
+        let loss = super::log_loss(&y, &p).unwrap();
+        assert!((loss - 0.563_015_247_698_165_8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn log_loss_is_zero_for_perfectly_confident_correct_predictions() {
+        let loss = super::log_loss(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+        assert!(loss.abs() < 1e-9);
+    }
+
+    #[test]
+    fn brier_score_loss_matches_sklearn_reference() {
+        let y = vec![
+            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0,
+        ];
+        let p = vec![
+            0.1, 0.4, 0.35, 0.8, 0.65, 0.9, 0.2, 0.3, 0.7, 0.5, 0.6, 0.45, 0.55, 0.75, 0.15,
+        ];
+        let brier = super::brier_score_loss(&y, &p).unwrap();
+        assert!((brier - 0.192_333_333_333_333_38).abs() < 1e-9);
+    }
+
+    #[test]
+    fn brier_score_loss_is_zero_for_perfect_predictions() {
+        let brier = super::brier_score_loss(&[0.0, 1.0, 1.0], &[0.0, 1.0, 1.0]).unwrap();
+        assert!(brier.abs() < 1e-12);
     }
 }

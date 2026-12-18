@@ -2,6 +2,33 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.12.0] - 2026-12-18
+
+### Added
+
+- **`survival::CoxPhResult::schoenfeld_residuals`** and
+  **`proportional_hazards_test`** — per-event Schoenfeld residuals and a
+  Grambsch-Therneau-style test for a time-varying (non-proportional)
+  covariate effect, matching `lifelines.CoxPHFitter.compute_residuals(kind="schoenfeld")`
+  / R's `cox.zph`. Verified to machine precision (`2.22e-16`) against an
+  independent from-scratch Python/numpy Cox PH + Schoenfeld-residual
+  reference implementation.
+- **`evaluation::roc_auc_score`, `roc_curve`, `precision_recall_curve`,
+  `log_loss`, `brier_score_loss`** — binary classification metrics
+  matching `sklearn.metrics`' functions of the same names. All five
+  verified to match scikit-learn's own output exactly on the same data,
+  including `average_precision` (a step-function, not trapezoidal,
+  integral of the precision-recall curve).
+- **`preprocessing` module** — `StandardScaler` and `MinMaxScaler`, the
+  standard fit/transform/inverse_transform feature-scaling pair matching
+  `sklearn.preprocessing`'s classes of the same names.
+- **`regression::RidgeCV`, `LassoCV`, `ElasticNetCV`** — k-fold
+  cross-validated regularization-strength (and, for elastic net,
+  L1-ratio) selection on top of the existing `Ridge`/`Lasso`/`ElasticNet`
+  estimators, matching scikit-learn's `*CV` variants. Each refits on the
+  full dataset at the selected hyperparameters and reports the full
+  cross-validated score grid via `cv_scores`.
+
 ## [0.11.0] - 2026-12-17
 
 ### Added

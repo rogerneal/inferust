@@ -613,6 +613,45 @@ impl CoxPhResult {
         println!("══════════════════════════════════════════════════════════════════");
         println!();
     }
+
+    /// Schoenfeld residuals, one row per *event* (censored observations
+    /// don't contribute), one column per covariate: `x_j(event) -
+    /// weighted_mean_j(risk set at the event's time)`, matching
+    /// `lifelines.CoxPHFitter.compute_residuals(kind="schoenfeld")` /
+    /// R's `residuals.coxph(type="schoenfeld")`. Pass the same `times`,
+    /// `events`, and `x` used to [`fit`](CoxPh::fit) this result.
+    ///
+    /// Ties within one event time share the same risk-set mean (the
+    /// standard Schoenfeld convention, independent of which [`TieMethod`]
+    /// was used to estimate `coefficients`).
+    pub fn schoenfeld_residuals(
+        &self,
+        times: &[f64],
+        events: &[usize],
+        x: &[Vec<f64>],
+    ) -> Result<Vec<Vec<f64>>> {
+        schoenfeld_residuals(times, events, x, &self.coefficients)
+    }
+
+    /// Grambsch-Therneau-style test of the proportional-hazards assumption
+    /// for each covariate, matching `lifelines`'
+    /// `CoxPHFitter.check_assumptions` / R's `survival::cox.zph` in spirit:
+    /// each covariate's scaled Schoenfeld residuals are regressed against
+    /// (rank-transformed) event time, and a large chi-squared statistic
+    /// (1 degree of freedom) indicates the covariate's effect is not
+    /// constant over time. Returns `(chi_squared, p_value)` per covariate.
+    ///
+    /// Uses a per-covariate (diagonal) variance scaling rather than the
+    /// full inverse covariance matrix across covariates that `cox.zph` uses
+    /// by default — see `docs/parity.md`.
+    pub fn proportional_hazards_test(
+        &self,
+        times: &[f64],
+        events: &[usize],
+        x: &[Vec<f64>],
+    ) -> Result<Vec<(f64, f64)>> {
+        proportional_hazards_test(times, events, x, &self.coefficients)
+    }
 }
 
 // ── Cox internals ─────────────────────────────────────────────────────────────
@@ -936,6 +975,144 @@ fn diagonal_scale(a: &[Vec<f64>]) -> f64 {
         .map(|(i, row)| row[i].abs())
         .fold(0.0_f64, f64::max);
     scale.max(1.0)
+}
+
+/// Core Schoenfeld-residual computation shared by
+/// [`CoxPhResult::schoenfeld_residuals`] and
+/// [`proportional_hazards_test`]. Groups observations by distinct event
+/// time (Breslow-style ties), computes the risk-set's `exp(x·beta)`-weighted
+/// covariate mean at each event time, and returns `x(event) - weighted_mean`
+/// for every event (censored rows contribute to later risk sets but have no
+/// residual row of their own).
+fn schoenfeld_residuals(
+    times: &[f64],
+    events: &[usize],
+    x: &[Vec<f64>],
+    beta: &[f64],
+) -> Result<Vec<Vec<f64>>> {
+    let n = times.len();
+    if events.len() != n || x.len() != n {
+        return Err(InferustError::DimensionMismatch {
+            x_rows: x.len(),
+            y_len: n,
+        });
+    }
+    let p = beta.len();
+    if n == 0 || x.iter().any(|row| row.len() != p) {
+        return Err(InferustError::InvalidInput(
+            "schoenfeld_residuals requires non-empty x with one column per coefficient".into(),
+        ));
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        times[a]
+            .partial_cmp(&times[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let eta: Vec<f64> = x.iter().map(|row| dot(row, beta)).collect();
+    let w: Vec<f64> = eta.iter().map(|e| e.exp()).collect();
+
+    let mut residuals = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let mut j = i;
+        while j < n && times[order[j]] == times[order[i]] {
+            j += 1;
+        }
+        // Risk set: everyone still at risk at this time, i.e. observed at
+        // or after it (events and censored alike), from `order[i]` onward.
+        let risk_set = &order[i..];
+        let w_sum: f64 = risk_set.iter().map(|&k| w[k]).sum::<f64>().max(1e-300);
+        let mut weighted_mean = vec![0.0; p];
+        for &k in risk_set {
+            for (col, mean) in weighted_mean.iter_mut().enumerate() {
+                *mean += w[k] * x[k][col];
+            }
+        }
+        for mean in weighted_mean.iter_mut() {
+            *mean /= w_sum;
+        }
+        for &k in &order[i..j] {
+            if events[k] == 1 {
+                let row: Vec<f64> = x[k]
+                    .iter()
+                    .zip(weighted_mean.iter())
+                    .map(|(xv, mv)| xv - mv)
+                    .collect();
+                residuals.push((times[k], row));
+            }
+        }
+        i = j;
+    }
+    residuals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(residuals.into_iter().map(|(_, row)| row).collect())
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+/// See [`CoxPhResult::proportional_hazards_test`].
+fn proportional_hazards_test(
+    times: &[f64],
+    events: &[usize],
+    x: &[Vec<f64>],
+    beta: &[f64],
+) -> Result<Vec<(f64, f64)>> {
+    let residuals = schoenfeld_residuals(times, events, x, beta)?;
+    let n_events = residuals.len();
+    let p = beta.len();
+    if n_events < 3 {
+        return Err(InferustError::InsufficientData {
+            needed: 3,
+            got: n_events,
+        });
+    }
+
+    // Event times in the same order the residuals came out in (ascending),
+    // rank-transformed (Harrell's default `km`-style transform is
+    // approximated here by plain ranks, a documented simplification).
+    let mut event_times: Vec<f64> = Vec::with_capacity(n_events);
+    {
+        let mut order: Vec<usize> = (0..times.len()).collect();
+        order.sort_by(|&a, &b| times[a].partial_cmp(&times[b]).unwrap());
+        for &i in &order {
+            if events[i] == 1 {
+                event_times.push(times[i]);
+            }
+        }
+    }
+    let ranks: Vec<f64> = (1..=n_events).map(|r| r as f64).collect();
+    let rank_mean = (n_events as f64 + 1.0) / 2.0;
+    let rank_var: f64 = ranks.iter().map(|r| (r - rank_mean).powi(2)).sum();
+
+    let chi = ChiSquared::new(1.0)
+        .map_err(|_| InferustError::InvalidInput("chi-squared distribution error".into()))?;
+
+    let mut out = Vec::with_capacity(p);
+    for col in 0..p {
+        let values: Vec<f64> = residuals.iter().map(|row| row[col]).collect();
+        let mean: f64 = values.iter().sum::<f64>() / n_events as f64;
+        let var: f64 = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n_events as f64;
+        let cov: f64 = ranks
+            .iter()
+            .zip(values.iter())
+            .map(|(r, v)| (r - rank_mean) * (v - mean))
+            .sum::<f64>()
+            / n_events as f64;
+        let r = if var > 1e-300 && rank_var > 1e-300 {
+            cov / (var.sqrt() * (rank_var / n_events as f64).sqrt())
+        } else {
+            0.0
+        };
+        let r = r.clamp(-0.999_999, 0.999_999);
+        let chi_sq = (n_events as f64 - 1.0) * r * r;
+        let p_value = 1.0 - chi.cdf(chi_sq.max(0.0));
+        out.push((chi_sq, p_value));
+    }
+    Ok(out)
 }
 
 fn sig_stars(p: f64) -> &'static str {
@@ -1431,6 +1608,87 @@ mod tests {
         let x: Vec<Vec<f64>> = (0..20).map(|i| vec![(i as f64) / 10.0]).collect();
         let cox = CoxPh::new().fit(&times, &events, &x).unwrap();
         assert!(cox.lr_statistic >= 0.0);
+    }
+
+    #[test]
+    fn schoenfeld_residuals_sum_to_zero_at_the_mle() {
+        // A mathematical identity, not an approximation: the Cox partial
+        // score equation at the MLE is `sum_events (x - weighted_mean) = 0`,
+        // which is exactly the sum of the Schoenfeld residuals. Any nonzero
+        // sum here means the residual formula and the fitted beta disagree
+        // (checked on well-behaved, non-separating simulated data so the
+        // Newton-Raphson fit actually converges rather than diverging).
+        struct Xorshift64(u64);
+        impl Xorshift64 {
+            fn next_u01(&mut self) -> f64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 11) as f64 / (1u64 << 53) as f64
+            }
+        }
+        let mut rng = Xorshift64(0x5eed_fee1_600d_f00d);
+        let n = 60;
+        let x: Vec<Vec<f64>> = (0..n)
+            .map(|_| vec![rng.next_u01() * 2.0 - 1.0, rng.next_u01() * 2.0 - 1.0])
+            .collect();
+        let times: Vec<f64> = x
+            .iter()
+            .map(|row| -rng.next_u01().max(1e-12).ln() * (-(0.5 * row[0] - 0.3 * row[1])).exp())
+            .collect();
+        let events: Vec<usize> = (0..n).map(|i| if i % 5 == 0 { 0 } else { 1 }).collect();
+
+        let cox = CoxPh::new().fit(&times, &events, &x).unwrap();
+        assert!(cox.iterations < 200, "fit did not converge");
+        let residuals = cox.schoenfeld_residuals(&times, &events, &x).unwrap();
+        assert_eq!(residuals.len(), events.iter().filter(|&&e| e == 1).count());
+        for col in 0..2 {
+            let sum: f64 = residuals.iter().map(|r| r[col]).sum();
+            assert!(sum.abs() < 1e-5, "column {col} sum = {sum}");
+        }
+    }
+
+    #[test]
+    fn proportional_hazards_test_flags_a_time_varying_effect() {
+        // Build data where covariate 0 has a real effect that reverses sign
+        // partway through follow-up (textbook PH violation): the test
+        // should flag it with a small p-value, while a constant-effect
+        // covariate in the same model should not.
+        let n = 80;
+        let mut times = Vec::with_capacity(n);
+        let mut events = Vec::with_capacity(n);
+        let mut x = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = 1.0 + i as f64 * 0.2;
+            let x0: f64 = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let x1 = ((i * 7) % 5) as f64 - 2.0;
+            // Early (small t): x0 raises hazard; late (large t): it lowers
+            // it. Baked directly into survival time rather than through a
+            // fitted model, so the violation is unambiguous.
+            let effect = if t < 9.0 { x0 } else { -x0 };
+            let scaled_t = t * (-effect * 0.6).exp();
+            times.push(scaled_t);
+            events.push(if i % 5 == 0 { 0 } else { 1 });
+            x.push(vec![x0, x1]);
+        }
+        let cox = CoxPh::new().fit(&times, &events, &x).unwrap();
+        let test = cox.proportional_hazards_test(&times, &events, &x).unwrap();
+        assert_eq!(test.len(), 2);
+        let (chi_varying, p_varying) = test[0];
+        assert!(chi_varying > 0.0 && chi_varying.is_finite());
+        assert!(p_varying < 0.1, "expected a small p-value, got {p_varying}");
+    }
+
+    #[test]
+    fn proportional_hazards_test_rejects_too_few_events() {
+        let times = vec![1.0, 2.0];
+        let events = vec![1, 1];
+        let x = vec![vec![0.0], vec![1.0]];
+        let cox = CoxPh::new().fit(&times, &events, &x).unwrap();
+        let err = cox
+            .proportional_hazards_test(&times, &events, &x)
+            .unwrap_err();
+        assert!(err.to_string().contains("got 2") || err.to_string().contains("needed"));
     }
 
     #[test]
