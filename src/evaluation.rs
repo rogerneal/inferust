@@ -443,6 +443,96 @@ where
         .collect()
 }
 
+/// Output of [`grid_search`]: the best-scoring candidate and the full grid
+/// of mean cross-validated scores, in the order `params` was given.
+#[derive(Debug, Clone)]
+pub struct GridSearchResult<P> {
+    pub best_params: P,
+    pub best_score: f64,
+    /// `(params, mean_cv_score)` for every candidate tried, in order.
+    pub cv_scores: Vec<(P, f64)>,
+}
+
+/// Generic hyperparameter search: cross-validates `fit_predict` for every
+/// candidate in `params` and returns the best by mean score, matching
+/// `sklearn.model_selection.GridSearchCV` in spirit (exhaustive search
+/// over an explicit candidate list, rather than sklearn's declarative
+/// parameter grid).
+///
+/// `fit_predict(params, x_train, y_train, x_test)` must fit on the
+/// training fold and return predictions for the test fold; `metric` must
+/// be "higher is better" (negate a loss before passing it in, as with
+/// [`cross_val_score`]). Unlike the purpose-built
+/// [`crate::regression::RidgeCV`] etc., this works with *any* estimator —
+/// not just the regularized-regression family — since `P` can be any
+/// `Clone` type (a struct of hyperparameters, a tuple, a single `f64`).
+///
+/// ```
+/// use inferust::evaluation::grid_search;
+/// use inferust::regression::Ridge;
+///
+/// let x = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0], vec![5.0], vec![6.0]];
+/// let y = vec![2.1, 3.9, 6.2, 7.8, 10.1, 12.0];
+/// let alphas = vec![0.01, 0.1, 1.0, 10.0];
+/// let result = grid_search(
+///     &x, &y, &alphas, 3, true, 0,
+///     |alpha, x_train, y_train, x_test| Ridge::new(*alpha).fit(x_train, y_train)?.predict(x_test),
+///     |y_true, y_pred| {
+///         -y_true.iter().zip(y_pred).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / y_true.len() as f64
+///     },
+/// ).unwrap();
+/// assert!(result.cv_scores.len() == 4);
+/// ```
+#[allow(clippy::too_many_arguments)]
+pub fn grid_search<P, F, M>(
+    x: &[Vec<f64>],
+    y: &[f64],
+    params: &[P],
+    k: usize,
+    shuffle: bool,
+    seed: u64,
+    fit_predict: F,
+    metric: M,
+) -> Result<GridSearchResult<P>>
+where
+    P: Clone,
+    F: Fn(&P, &[Vec<f64>], &[f64], &[Vec<f64>]) -> Result<Vec<f64>>,
+    M: Fn(&[f64], &[f64]) -> f64,
+{
+    if params.is_empty() {
+        return Err(InferustError::InvalidInput(
+            "params must not be empty".into(),
+        ));
+    }
+    let mut cv_scores = Vec::with_capacity(params.len());
+    for p in params {
+        let scores = cross_val_score(
+            x,
+            y,
+            k,
+            shuffle,
+            seed,
+            |xt, yt, xv| fit_predict(p, xt, yt, xv),
+            &metric,
+        )?;
+        let mean = scores.iter().sum::<f64>() / scores.len() as f64;
+        cv_scores.push((p.clone(), mean));
+    }
+    let (best_params, best_score) = cv_scores
+        .iter()
+        .cloned()
+        .fold(None, |best: Option<(P, f64)>, (p, s)| match best {
+            Some((_, best_s)) if best_s >= s => best,
+            _ => Some((p, s)),
+        })
+        .expect("params was checked non-empty above");
+    Ok(GridSearchResult {
+        best_params,
+        best_score,
+        cv_scores,
+    })
+}
+
 // ── Generic bootstrap and permutation testing ──────────────────────────────
 
 /// Bootstrap confidence interval for an arbitrary statistic (not just the
@@ -527,6 +617,97 @@ where
     }
     let p_value = (extreme_count as f64 + 1.0) / (n_permutations as f64 + 1.0);
     Ok((observed, p_value))
+}
+
+/// Per-feature permutation importance, matching
+/// `sklearn.inspection.permutation_importance`.
+#[derive(Debug, Clone)]
+pub struct PermutationImportance {
+    /// Mean importance per feature, in column order: how much `metric`
+    /// drops (for a "higher is better" metric) when that column is
+    /// independently shuffled, averaged over `n_repeats` shuffles.
+    pub importances_mean: Vec<f64>,
+    /// Standard deviation of each feature's importance across repeats.
+    pub importances_std: Vec<f64>,
+}
+
+/// Model-agnostic feature importance: for each column of `x` in turn,
+/// shuffle that column (breaking its relationship with `y` while leaving
+/// its marginal distribution and every other column untouched), re-run
+/// `predict`, and see how much worse `metric(y, predictions)` gets.
+/// Repeated `n_repeats` times per feature for a mean and standard
+/// deviation, matching `sklearn.inspection.permutation_importance`'s
+/// default behavior.
+///
+/// `predict` and `metric` take ordinary slices, so this works with any
+/// already-fitted estimator and any of this module's own metrics (or a
+/// custom closure) — not just tree-based models, unlike the Gini-based
+/// `feature_importances` on [`crate::tree::DecisionTreeResult`] etc.
+/// `metric` must be "higher is better"; for a "lower is better" loss
+/// (e.g. [`log_loss`]), negate it before passing it in.
+pub fn permutation_importance<P, M>(
+    x: &[Vec<f64>],
+    y: &[f64],
+    predict: P,
+    metric: M,
+    n_repeats: usize,
+    seed: u64,
+) -> Result<PermutationImportance>
+where
+    P: Fn(&[Vec<f64>]) -> Vec<f64>,
+    M: Fn(&[f64], &[f64]) -> f64,
+{
+    if x.is_empty() {
+        return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+    }
+    let p = x[0].len();
+    if p == 0 {
+        return Err(InferustError::InvalidInput(
+            "x must have at least one column".into(),
+        ));
+    }
+    if x.len() != y.len() {
+        return Err(InferustError::DimensionMismatch {
+            x_rows: x.len(),
+            y_len: y.len(),
+        });
+    }
+    if n_repeats == 0 {
+        return Err(InferustError::InvalidInput(
+            "n_repeats must be at least 1".into(),
+        ));
+    }
+
+    let baseline = metric(y, &predict(x));
+    let mut rng = Lcg::new(seed);
+    let mut importances_mean = Vec::with_capacity(p);
+    let mut importances_std = Vec::with_capacity(p);
+
+    for j in 0..p {
+        let mut drops = Vec::with_capacity(n_repeats);
+        let mut permuted = x.to_vec();
+        let mut column: Vec<f64> = x.iter().map(|row| row[j]).collect();
+        for _ in 0..n_repeats {
+            for i in (1..column.len()).rev() {
+                let k = rng.next_index(i + 1);
+                column.swap(i, k);
+            }
+            for (row, &value) in permuted.iter_mut().zip(column.iter()) {
+                row[j] = value;
+            }
+            let score = metric(y, &predict(&permuted));
+            drops.push(baseline - score);
+        }
+        let mean = drops.iter().sum::<f64>() / n_repeats as f64;
+        let variance = drops.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n_repeats as f64;
+        importances_mean.push(mean);
+        importances_std.push(variance.sqrt());
+    }
+
+    Ok(PermutationImportance {
+        importances_mean,
+        importances_std,
+    })
 }
 
 fn validate_same_len(left: &[f64], right: &[f64]) -> Result<()> {
@@ -771,5 +952,103 @@ mod tests {
     fn brier_score_loss_is_zero_for_perfect_predictions() {
         let brier = super::brier_score_loss(&[0.0, 1.0, 1.0], &[0.0, 1.0, 1.0]).unwrap();
         assert!(brier.abs() < 1e-12);
+    }
+
+    #[test]
+    fn permutation_importance_ranks_the_dominant_feature_first() {
+        let x: Vec<Vec<f64>> = (0..40)
+            .map(|i| vec![i as f64 / 5.0, ((i * 37) % 11) as f64])
+            .collect();
+        let y: Vec<f64> = x.iter().map(|r| 3.0 + 2.0 * r[0] + 0.001 * r[1]).collect();
+        let coefs = [3.0, 2.0, 0.001];
+        let predict = move |x: &[Vec<f64>]| -> Vec<f64> {
+            x.iter()
+                .map(|row| coefs[0] + coefs[1] * row[0] + coefs[2] * row[1])
+                .collect()
+        };
+        let neg_mse = |y_true: &[f64], y_pred: &[f64]| -> f64 {
+            -super::regression_metrics(y_true, y_pred).unwrap().mse
+        };
+        let result = super::permutation_importance(&x, &y, predict, neg_mse, 50, 0).unwrap();
+        assert_eq!(result.importances_mean.len(), 2);
+        assert!(result.importances_mean[0] > 1000.0 * result.importances_mean[1]);
+        assert!(result.importances_mean[0] > 0.0);
+    }
+
+    #[test]
+    fn permutation_importance_is_near_zero_for_an_irrelevant_feature() {
+        let x: Vec<Vec<f64>> = (0..60)
+            .map(|i| vec![i as f64 / 7.0, ((i * 53) % 17) as f64])
+            .collect();
+        // y depends only on column 0; column 1 is pure noise the model ignores.
+        let predict = |x: &[Vec<f64>]| -> Vec<f64> { x.iter().map(|row| 5.0 * row[0]).collect() };
+        let y: Vec<f64> = x.iter().map(|r| 5.0 * r[0]).collect();
+        let neg_mse = |y_true: &[f64], y_pred: &[f64]| -> f64 {
+            -super::regression_metrics(y_true, y_pred).unwrap().mse
+        };
+        let result = super::permutation_importance(&x, &y, predict, neg_mse, 30, 1).unwrap();
+        assert!(result.importances_mean[1].abs() < 1e-9);
+        assert!(result.importances_mean[0] > 0.0);
+    }
+
+    #[test]
+    fn grid_search_matches_ridgecv_choice() {
+        use crate::regression::{Ridge, RidgeCV};
+
+        let x: Vec<Vec<f64>> = (1..=40)
+            .map(|i| vec![i as f64 / 5.0, (i as f64 / 5.0).sin()])
+            .collect();
+        let y: Vec<f64> = x.iter().map(|r| 3.0 + 2.0 * r[0] - 0.5 * r[1]).collect();
+        let alphas = vec![0.001, 0.01, 0.1, 1.0, 10.0];
+
+        let ridge_cv = RidgeCV::new(alphas.clone())
+            .k_folds(5)
+            .seed(42)
+            .fit(&x, &y)
+            .unwrap();
+
+        let gs = super::grid_search(
+            &x,
+            &y,
+            &alphas,
+            5,
+            true,
+            42,
+            |alpha, xt, yt, xv| Ridge::new(*alpha).fit(xt, yt)?.predict(xv),
+            |yt, yp| {
+                -yt.iter().zip(yp).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / yt.len() as f64
+            },
+        )
+        .unwrap();
+
+        assert!((gs.best_params - ridge_cv.alpha).abs() < 1e-12);
+        assert_eq!(gs.cv_scores.len(), alphas.len());
+    }
+
+    #[test]
+    fn grid_search_rejects_empty_params() {
+        let x = vec![vec![1.0], vec![2.0], vec![3.0]];
+        let y = vec![1.0, 2.0, 3.0];
+        let empty: Vec<f64> = vec![];
+        let result = super::grid_search(
+            &x,
+            &y,
+            &empty,
+            2,
+            false,
+            0,
+            |_, _, _, xv: &[Vec<f64>]| Ok(vec![0.0; xv.len()]),
+            |_, _| 0.0,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn permutation_importance_rejects_dimension_mismatch() {
+        let x = vec![vec![1.0], vec![2.0]];
+        let y = vec![1.0, 2.0, 3.0];
+        let predict = |x: &[Vec<f64>]| -> Vec<f64> { x.iter().map(|r| r[0]).collect() };
+        let identity = |_: &[f64], _: &[f64]| -> f64 { 0.0 };
+        assert!(super::permutation_importance(&x, &y, predict, identity, 5, 0).is_err());
     }
 }

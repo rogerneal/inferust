@@ -219,6 +219,83 @@ fn compute_rmst(curve: &[KmStep]) -> f64 {
     area
 }
 
+// ── Concordance index ──────────────────────────────────────────────────────────
+
+/// Harrell's concordance index (C-index) for a survival model's risk
+/// scores, matching `lifelines.utils.concordance_index` /
+/// `sksurv.metrics.concordance_index_censored`.
+///
+/// `risk_scores` should rank observations so that a *higher* score means
+/// *higher* risk (shorter expected survival) — the convention used by a
+/// Cox model's linear predictor (`CoxPhResult::coefficients` dotted with
+/// each row of `x`), which is the usual way to call this.
+///
+/// A pair `(i, j)` is comparable, and oriented `i` before `j`, when `i` had
+/// an observed event and either `times[j] > times[i]`, or `times[j] ==
+/// times[i]` and `j` was censored (so `i`'s event is known to have
+/// happened no later). Such a pair is concordant if `risk_scores[i] >
+/// risk_scores[j]` (the model correctly ranked `i` as higher risk),
+/// discordant if the reverse, and tied (counted as half a concordant pair)
+/// if the risk scores are equal. Pairs where neither side has a
+/// determinable order (both censored, or tied times with both events) are
+/// excluded entirely.
+pub fn concordance_index(times: &[f64], events: &[usize], risk_scores: &[f64]) -> Result<f64> {
+    if times.len() != events.len() || times.len() != risk_scores.len() {
+        return Err(InferustError::DimensionMismatch {
+            x_rows: risk_scores.len(),
+            y_len: times.len(),
+        });
+    }
+    if times.len() < 2 {
+        return Err(InferustError::InsufficientData {
+            needed: 2,
+            got: times.len(),
+        });
+    }
+    if let Some(&bad) = events.iter().find(|&&e| e != 0 && e != 1) {
+        return Err(InferustError::InvalidInput(format!(
+            "events must be 0 or 1, got {bad}"
+        )));
+    }
+
+    let n = times.len();
+    let tied_tol = 1e-8;
+    let mut concordant = 0.0_f64;
+    let mut discordant = 0.0_f64;
+    let mut tied_risk = 0.0_f64;
+
+    for i in 0..n {
+        if events[i] == 0 {
+            continue;
+        }
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let comparable = times[j] > times[i] || (times[j] == times[i] && events[j] == 0);
+            if !comparable {
+                continue;
+            }
+            let diff = risk_scores[i] - risk_scores[j];
+            if diff.abs() <= tied_tol {
+                tied_risk += 1.0;
+            } else if diff > 0.0 {
+                concordant += 1.0;
+            } else {
+                discordant += 1.0;
+            }
+        }
+    }
+
+    let denominator = concordant + discordant + tied_risk;
+    if denominator == 0.0 {
+        return Err(InferustError::InvalidInput(
+            "no comparable pairs: cannot estimate a concordance index".into(),
+        ));
+    }
+    Ok((concordant + 0.5 * tied_risk) / denominator)
+}
+
 // ── Log-rank test ─────────────────────────────────────────────────────────────
 
 /// Result of a log-rank test comparing two survival curves.
@@ -1547,7 +1624,7 @@ fn bfgs_minimize(
 
 #[cfg(test)]
 mod tests {
-    use super::{log_rank_test, AftRegression, CoxPh, KaplanMeier};
+    use super::{concordance_index, log_rank_test, AftRegression, CoxPh, KaplanMeier};
 
     #[test]
     fn km_basic_curve() {
@@ -1746,5 +1823,77 @@ mod tests {
             .unwrap();
         assert_eq!(fit.scale, 1.0);
         assert!(fit.log_scale_std_error.is_none());
+    }
+
+    #[test]
+    fn concordance_index_matches_sksurv_reference() {
+        let events = vec![1, 0, 1, 1, 0, 1, 1, 0];
+        let times = vec![5.0, 8.0, 3.0, 8.0, 12.0, 8.0, 15.0, 15.0];
+        let risk = vec![0.9, 0.2, 1.5, 0.5, 0.1, 0.6, 0.3, 0.3];
+        let c = concordance_index(&times, &events, &risk).unwrap();
+        assert!((c - 0.977_272_727_272_727_3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn concordance_index_matches_sksurv_reference_on_random_data() {
+        let events = vec![
+            0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1,
+        ];
+        let times = vec![
+            1.43, 7.41, 13.88, 11.06, 6.31, 2.29, 6.75, 4.66, 6.49, 4.56, 18.2, 14.64, 3.77, 8.5,
+            3.23, 6.03, 4.35, 10.71, 4.63, 6.15, 12.71, 5.33, 23.69, 1.99, 13.51,
+        ];
+        let risk = vec![
+            -1.708339203167056,
+            -1.803098658479741,
+            0.38312185175751196,
+            2.2475950528076996,
+            0.269411630507887,
+            -0.5246046194008523,
+            1.9120188623319405,
+            0.23730184663719345,
+            0.10143398521161544,
+            0.25257773555531754,
+            -0.13237719756684715,
+            -0.3094763405888804,
+            -1.4349634660355541,
+            0.5016241231810408,
+            -0.09477545043989416,
+            1.1930859223440107,
+            -0.3688184684478463,
+            -1.9063698785304681,
+            -0.0996106318948645,
+            1.6995372967466809,
+            -0.38342312293151254,
+            -0.8898568610207493,
+            -1.193591922258183,
+            -1.0500168110753734,
+            -0.30019373680016304,
+        ];
+        let c = concordance_index(&times, &events, &risk).unwrap();
+        assert!((c - 0.404_255_319_148_936_14).abs() < 1e-9);
+    }
+
+    #[test]
+    fn concordance_index_is_one_for_a_perfect_ranking() {
+        let times = vec![1.0, 2.0, 3.0, 4.0];
+        let events = vec![1, 1, 1, 1];
+        let risk = vec![4.0, 3.0, 2.0, 1.0];
+        let c = concordance_index(&times, &events, &risk).unwrap();
+        assert!((c - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn concordance_index_rejects_all_censored_data() {
+        let times = vec![1.0, 2.0, 3.0];
+        let events = vec![0, 0, 0];
+        let risk = vec![1.0, 2.0, 3.0];
+        assert!(concordance_index(&times, &events, &risk).is_err());
+    }
+
+    #[test]
+    fn concordance_index_rejects_mismatched_lengths() {
+        let err = concordance_index(&[1.0, 2.0], &[1, 1], &[0.5]).unwrap_err();
+        assert!(format!("{err}").contains("dimension") || format!("{err}").contains("mismatch"));
     }
 }

@@ -101,6 +101,7 @@ fn rao_f_from_wilks(wilks: f64, p: usize, q: usize, n_total: usize) -> (f64, f64
 
 /// Principal component analysis result.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PcaResult {
     pub components: Vec<Vec<f64>>,
     pub explained_variance: Vec<f64>,
@@ -132,6 +133,93 @@ impl PcaResult {
                     .collect()
             })
             .collect())
+    }
+
+    /// Like [`PcaResult::transform`], but each output column is additionally
+    /// divided by the square root of its explained variance, giving every
+    /// retained component unit variance — matching scikit-learn's
+    /// `PCA(whiten=True)`. Un-whiten scores before calling
+    /// [`PcaResult::inverse_transform`] on them (e.g. via
+    /// [`PcaResult::inverse_transform_whiten`]).
+    pub fn transform_whiten(&self, x: &[Vec<f64>], components: usize) -> Result<Vec<Vec<f64>>> {
+        let scores = self.transform(x, components)?;
+        Ok(self.whiten_scores(scores, components))
+    }
+
+    fn whiten_scores(&self, scores: Vec<Vec<f64>>, components: usize) -> Vec<Vec<f64>> {
+        let scale: Vec<f64> = self.explained_variance[..components]
+            .iter()
+            .map(|v| v.max(1e-12).sqrt())
+            .collect();
+        scores
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .zip(scale.iter())
+                    .map(|(v, s)| v / s)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Reconstructs original-space observations from component scores
+    /// produced by [`PcaResult::transform`] (not whitened), matching
+    /// `sklearn.decomposition.PCA.inverse_transform`. Reconstruction is
+    /// exact only when every component was kept; dropping components makes
+    /// this a (lossy) approximation of the original data.
+    pub fn inverse_transform(&self, scores: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
+        validate_matrix(scores)?;
+        let k = scores[0].len();
+        if k == 0 || k > self.components.len() {
+            return Err(InferustError::InvalidInput(format!(
+                "scores must have 1..={} columns",
+                self.components.len()
+            )));
+        }
+        if scores.iter().any(|row| row.len() != k) {
+            return Err(InferustError::InvalidInput(
+                "all score rows must have the same width".into(),
+            ));
+        }
+        let p = self.mean.len();
+        Ok(scores
+            .iter()
+            .map(|row| {
+                (0..p)
+                    .map(|j| {
+                        self.mean[j]
+                            + row
+                                .iter()
+                                .zip(self.components.iter().take(k))
+                                .map(|(score, component)| score * component[j])
+                                .sum::<f64>()
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// Inverse of [`PcaResult::transform_whiten`]: un-whitens `scores` (by
+    /// the same per-component scaling used to whiten them) and then
+    /// reconstructs original-space observations.
+    pub fn inverse_transform_whiten(&self, scores: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
+        validate_matrix(scores)?;
+        let k = scores[0].len();
+        if k == 0 || k > self.components.len() {
+            return Err(InferustError::InvalidInput(format!(
+                "scores must have 1..={} columns",
+                self.components.len()
+            )));
+        }
+        let scale: Vec<f64> = self.explained_variance[..k]
+            .iter()
+            .map(|v| v.max(1e-12).sqrt())
+            .collect();
+        let unwhitened: Vec<Vec<f64>> = scores
+            .iter()
+            .map(|row| row.iter().zip(scale.iter()).map(|(v, s)| v * s).collect())
+            .collect();
+        self.inverse_transform(&unwhitened)
     }
 }
 
@@ -270,6 +358,8 @@ fn regularized_determinant(matrix: &DMatrix<f64>) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "serde")]
+    use super::PcaResult;
     use super::{one_way_manova, pca};
 
     #[test]
@@ -293,5 +383,107 @@ mod tests {
         assert!(result.explained_variance_ratio[0] > 0.95);
         let scores = result.transform(&x, 1).unwrap();
         assert_eq!(scores[0].len(), 1);
+    }
+
+    #[test]
+    fn pca_inverse_transform_reconstructs_exactly_with_all_components() {
+        let x = vec![
+            vec![2.5, 2.4],
+            vec![0.5, 0.7],
+            vec![2.2, 2.9],
+            vec![1.9, 2.2],
+            vec![3.1, 3.0],
+        ];
+        let result = pca(&x).unwrap();
+        let scores = result.transform(&x, 2).unwrap();
+        let recon = result.inverse_transform(&scores).unwrap();
+        for (orig, back) in x.iter().zip(recon.iter()) {
+            for (a, b) in orig.iter().zip(back.iter()) {
+                assert!((a - b).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn pca_matches_sklearn_reference_scores_and_variance() {
+        let x = vec![
+            vec![2.5, 2.4],
+            vec![0.5, 0.7],
+            vec![2.2, 2.9],
+            vec![1.9, 2.2],
+            vec![3.1, 3.0],
+            vec![2.3, 2.7],
+            vec![2.0, 1.6],
+            vec![1.0, 1.1],
+            vec![1.5, 1.6],
+            vec![1.1, 0.9],
+        ];
+        let result = pca(&x).unwrap();
+        assert!((result.explained_variance[0] - 1.284_027_712_172_783_9).abs() < 1e-9);
+        assert!((result.explained_variance[1] - 0.049_083_398_938_327_3).abs() < 1e-9);
+        let scores = result.transform(&x, 2).unwrap();
+        assert!((scores[0][0] - 0.827_970_186_201_088_1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pca_whitened_scores_have_unit_variance() {
+        let x = vec![
+            vec![2.5, 2.4],
+            vec![0.5, 0.7],
+            vec![2.2, 2.9],
+            vec![1.9, 2.2],
+            vec![3.1, 3.0],
+            vec![2.3, 2.7],
+            vec![2.0, 1.6],
+            vec![1.0, 1.1],
+            vec![1.5, 1.6],
+            vec![1.1, 0.9],
+        ];
+        let result = pca(&x).unwrap();
+        let whitened = result.transform_whiten(&x, 2).unwrap();
+        for j in 0..2 {
+            let col: Vec<f64> = whitened.iter().map(|r| r[j]).collect();
+            let mean: f64 = col.iter().sum::<f64>() / col.len() as f64;
+            let var: f64 =
+                col.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (col.len() - 1) as f64;
+            assert!((var - 1.0).abs() < 1e-9);
+        }
+        let reconstructed = result.inverse_transform_whiten(&whitened).unwrap();
+        for (orig, back) in x.iter().zip(reconstructed.iter()) {
+            for (a, b) in orig.iter().zip(back.iter()) {
+                assert!((a - b).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn pca_inverse_transform_rejects_too_many_columns() {
+        let x = vec![
+            vec![1.0, 1.1],
+            vec![2.0, 2.1],
+            vec![3.0, 2.9],
+            vec![4.0, 4.2],
+        ];
+        let result = pca(&x).unwrap();
+        let bad_scores = vec![vec![1.0, 2.0, 3.0]];
+        assert!(result.inverse_transform(&bad_scores).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn pca_result_round_trips_through_json() {
+        let x = vec![
+            vec![1.0, 1.1],
+            vec![2.0, 2.1],
+            vec![3.0, 2.9],
+            vec![4.0, 4.2],
+        ];
+        let fit = pca(&x).unwrap();
+        let json = serde_json::to_string(&fit).unwrap();
+        let restored: PcaResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            fit.transform(&x, 1).unwrap(),
+            restored.transform(&x, 1).unwrap()
+        );
     }
 }

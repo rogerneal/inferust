@@ -2,6 +2,87 @@
 
 All notable changes to `inferust` are documented here. This project follows semantic versioning while the crate is pre-1.0: minor releases may still refine APIs, and patch releases should stay compatible within the active public surface.
 
+## [0.13.0] - 2026-12-21
+
+### Added
+
+- **`tree::GradientBoostingRegressor` / `GradientBoostingClassifier`** —
+  gradient-boosted decision trees (Friedman's algorithm), matching
+  `sklearn.ensemble.GradientBoosting{Regressor,Classifier}` in spirit.
+  The regressor (squared-error loss) and classifier (binary log-loss,
+  with a proper Newton leaf correction keyed off each tree's raw
+  mean-residual leaf output) both verified to match scikit-learn's
+  `predict`/`predict_proba` output exactly on matching data and
+  hyperparameters. The underlying tree stages use a plain
+  variance-reduction split criterion rather than `sklearn`'s
+  `friedman_mse`, so stage-by-stage splits (and hence predictions) can
+  diverge on data where the two criteria disagree.
+- **`cluster::Dbscan`** — density-based clustering, matching
+  `sklearn.cluster.DBSCAN`. Verified to match `labels_` and
+  `core_sample_indices_` exactly on a toy three-cluster-plus-noise
+  dataset.
+- **`naive_bayes` module** — `GaussianNB`, `MultinomialNB`, and
+  `BernoulliNB`, matching `sklearn.naive_bayes`'s classes of the same
+  names (including `BernoulliNB`'s `binarize` threshold). All three
+  verified to match scikit-learn's `predict_proba` to full float
+  precision on fixture data, and all support any number of classes.
+- **`survival::concordance_index`** — Harrell's C-index for censored
+  survival data, matching `sksurv.metrics.concordance_index_censored`.
+  Verified to match exactly on both a small hand-built fixture and a
+  25-observation randomized dataset.
+- **`multivariate::PcaResult::inverse_transform` / `transform_whiten` /
+  `inverse_transform_whiten`** — round-trip reconstruction and optional
+  whitening for the existing `pca()`, matching
+  `sklearn.decomposition.PCA(whiten=True)` and its `inverse_transform`.
+  Verified to match scikit-learn's scores, explained variance, and
+  whitened output exactly (up to the usual harmless eigenvector sign
+  ambiguity).
+- **`imputation::KnnImputer`** — k-nearest-neighbors imputation using
+  `sklearn`'s NaN-aware Euclidean distance convention, matching
+  `sklearn.impute.KNNImputer`. Verified to match exactly on a fixture
+  with partial row overlap.
+- **`evaluation::permutation_importance`** — model-agnostic permutation
+  feature importance, matching `sklearn.inspection.permutation_importance`'s
+  definition (mean score drop from shuffling each feature, repeated
+  `n_repeats` times).
+- **`evaluation::grid_search`** — a generic cross-validated hyperparameter
+  search over any `Clone` parameter type and any `fit_predict`/metric
+  closures, built on the existing `cross_val_score`. Verified to select
+  the identical hyperparameter as the purpose-built `RidgeCV` on matching
+  data, folds, and seed.
+- **`calibration` module** — `PlattScaling` (sigmoid calibration, Platt
+  1999/2000) and `IsotonicRegression` (pool-adjacent-violators), the two
+  methods behind `sklearn.calibration.CalibratedClassifierCV`. Platt's
+  `(a, b)` verified to match `sklearn.calibration._sigmoid_calibration`'s
+  Newton/L-BFGS-B solution; isotonic regression verified to match
+  `sklearn.isotonic.IsotonicRegression(out_of_bounds="clip")` exactly,
+  including its tie-breaking (weighted-average) handling of duplicate
+  `x` values. `IsotonicRegressionResult::predict` always clips outside
+  the training range rather than returning `NaN`.
+- **Optional `serde` feature** — `Serialize`/`Deserialize` derives (via
+  `#[cfg_attr(feature = "serde", ...)]`, zero cost when the feature is
+  off) for a representative set of fitted-model result types spanning
+  regression (`RegularizedResult`, `RegularizedCvResult`), trees and
+  ensembles (`DecisionTreeResult`, `RandomForestResult`,
+  `GradientBoostingResult`), clustering (`KMeansResult`,
+  `DbscanResult`), dimensionality reduction (`PcaResult`), Naive Bayes
+  (`GaussianNbResult`, `MultinomialNbResult`, `BernoulliNbResult`), and
+  calibration (`PlattScalingResult`, `IsotonicRegressionResult`) —
+  enabling a fitted model to be saved and reloaded. Each has a
+  round-trip test confirming `predict`/`predict_proba` is unchanged
+  after a `serde_json` serialize/deserialize cycle. Not yet every
+  fitted-result type in the crate (notably `OlsResult` and its relatives
+  are not yet covered, owing to their larger, more interconnected field
+  sets).
+
+### Fixed
+
+- **`imputation::KnnImputer`'s own doc example** had an incorrect
+  assertion (`result.data[1][1] < 4.0`) that happened to pass by
+  accident; the two nearest neighbors by column-0 distance are actually
+  one from each cluster, so the correct (and now asserted) filled value
+  is exactly `4.0`.
+
 ## [0.12.0] - 2026-12-18
 
 ### Added

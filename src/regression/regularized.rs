@@ -28,6 +28,7 @@ use crate::error::{InferustError, Result};
 
 /// Shared output of [`Ridge::fit`], [`Lasso::fit`], and [`ElasticNet::fit`].
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegularizedResult {
     /// Estimated coefficients (intercept first, named `"const"`, if the
     /// model includes one).
@@ -355,6 +356,7 @@ pub type CvScore = (f64, f64);
 /// full dataset at the best `alpha` found by cross-validation, plus the
 /// grid search's own scores.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegularizedCvResult {
     /// The fit at the selected `alpha` (and, for elastic net, `l1_ratio`),
     /// on the *full* dataset — not one of the CV folds.
@@ -1049,5 +1051,38 @@ mod tests {
         assert!(LassoCV::new(vec![]).fit(&x, &y).is_err());
         assert!(ElasticNetCV::new(vec![], vec![0.5]).fit(&x, &y).is_err());
         assert!(ElasticNetCV::new(vec![0.1], vec![]).fit(&x, &y).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn regularized_result_round_trips_through_json() {
+        let (x, y) = cv_fixture();
+        let fit = Ridge::new(0.5).fit(&x, &y).unwrap();
+        let json = serde_json::to_string(&fit).unwrap();
+        let restored: RegularizedResult = serde_json::from_str(&json).unwrap();
+        for (a, b) in fit.coefficients.iter().zip(restored.coefficients.iter()) {
+            assert_close(*a, *b, 1e-12);
+        }
+        for (a, b) in fit.fitted_values.iter().zip(restored.fitted_values.iter()) {
+            assert_close(*a, *b, 1e-12);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn regularized_cv_result_round_trips_through_json() {
+        let (x, y) = cv_fixture();
+        let fit = RidgeCV::new(vec![0.01, 0.1, 1.0]).fit(&x, &y).unwrap();
+        let json = serde_json::to_string(&fit).unwrap();
+        let restored: RegularizedCvResult = serde_json::from_str(&json).unwrap();
+        assert_close(fit.alpha, restored.alpha, 1e-12);
+        for (a, b) in fit
+            .result
+            .coefficients
+            .iter()
+            .zip(restored.result.coefficients.iter())
+        {
+            assert_close(*a, *b, 1e-12);
+        }
     }
 }

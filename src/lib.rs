@@ -96,6 +96,7 @@
 //!     .print_summary();
 //! ```
 
+pub mod calibration;
 pub mod cluster;
 pub mod contingency;
 pub mod correlation;
@@ -117,6 +118,7 @@ pub mod imputation;
 mod irls;
 pub mod mixed;
 pub mod multivariate;
+pub mod naive_bayes;
 pub mod panel;
 pub mod plot;
 pub mod pls;

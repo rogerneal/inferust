@@ -7,6 +7,7 @@
 use crate::error::{InferustError, Result};
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum Node {
     Leaf {
         value: f64,
@@ -58,6 +59,7 @@ enum Criterion {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DecisionTreeResult {
     root: Node,
     n_features: usize,
@@ -360,6 +362,7 @@ impl DecisionTreeClassifier {
 // ── Random forest (bagging + feature subsampling) ──────────────────────────
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RandomForestResult {
     trees: Vec<DecisionTreeResult>,
     n_features: usize,
@@ -526,6 +529,384 @@ impl SplitMix64 {
     }
 }
 
+// ── Gradient boosted trees ──────────────────────────────────────────────
+
+/// One boosting stage: a regression tree fit to pseudo-residuals, plus
+/// (for the classifier) a per-leaf Newton correction keyed by the tree's
+/// raw (mean-residual) leaf output, following Friedman's gradient
+/// boosting algorithm.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct BoostStage {
+    tree: DecisionTreeResult,
+    leaf_corrections: std::collections::HashMap<u64, f64>,
+}
+
+impl BoostStage {
+    fn contribution(&self, raw_leaf_value: f64) -> f64 {
+        match self.leaf_corrections.get(&raw_leaf_value.to_bits()) {
+            Some(&c) => c,
+            None => raw_leaf_value,
+        }
+    }
+}
+
+/// Fitted gradient boosting model, produced by [`GradientBoostingRegressor`]
+/// or [`GradientBoostingClassifier`].
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GradientBoostingResult {
+    init_value: f64,
+    stages: Vec<BoostStage>,
+    learning_rate: f64,
+    n_features: usize,
+    is_classifier: bool,
+    pub feature_importances: Vec<f64>,
+}
+
+impl GradientBoostingResult {
+    fn raw_score(&self, row: &[f64]) -> f64 {
+        let mut f = self.init_value;
+        for stage in &self.stages {
+            let raw_leaf = predict_one(&stage.tree.root, row);
+            f += self.learning_rate * stage.contribution(raw_leaf);
+        }
+        f
+    }
+
+    fn check_row(&self, row: &[f64]) -> Result<()> {
+        if row.len() != self.n_features {
+            return Err(InferustError::InvalidInput(format!(
+                "expected {} features, got {}",
+                self.n_features,
+                row.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Predicted response. For a regressor this is the fitted value; for a
+    /// classifier this is the predicted class label (threshold 0.5 on
+    /// `predict_proba`).
+    pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        x.iter()
+            .map(|row| {
+                self.check_row(row)?;
+                let f = self.raw_score(row);
+                if self.is_classifier {
+                    let p = 1.0 / (1.0 + (-f).exp());
+                    Ok(if p >= 0.5 { 1.0 } else { 0.0 })
+                } else {
+                    Ok(f)
+                }
+            })
+            .collect()
+    }
+
+    /// `P(y = 1)` for each row. Classifier only.
+    pub fn predict_proba(&self, x: &[Vec<f64>]) -> Result<Vec<f64>> {
+        if !self.is_classifier {
+            return Err(InferustError::InvalidInput(
+                "predict_proba is only defined for GradientBoostingClassifier".into(),
+            ));
+        }
+        x.iter()
+            .map(|row| {
+                self.check_row(row)?;
+                let f = self.raw_score(row);
+                Ok(1.0 / (1.0 + (-f).exp()))
+            })
+            .collect()
+    }
+}
+
+fn gb_validate_inputs(x: &[Vec<f64>], y: &[f64], n_estimators: usize) -> Result<usize> {
+    let k = validate_inputs(x, y)?;
+    if n_estimators == 0 {
+        return Err(InferustError::InvalidInput(
+            "n_estimators must be at least 1".into(),
+        ));
+    }
+    Ok(k)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gb_fit_stages(
+    x: &[Vec<f64>],
+    pseudo_residual_fn: impl Fn(&[f64]) -> Vec<f64>,
+    hessian_fn: Option<impl Fn(&[f64]) -> Vec<f64>>,
+    init_value: f64,
+    n_estimators: usize,
+    learning_rate: f64,
+    max_depth: usize,
+    min_samples_leaf: usize,
+    n: usize,
+    k: usize,
+) -> (f64, Vec<BoostStage>, Vec<f64>) {
+    let mut f = vec![init_value; n];
+    let mut stages = Vec::with_capacity(n_estimators);
+    let mut importances = vec![0.0; k];
+
+    for _ in 0..n_estimators {
+        let residual = pseudo_residual_fn(&f);
+        let builder = TreeBuilder {
+            max_depth,
+            min_samples_split: 2,
+            min_samples_leaf,
+            criterion: Criterion::Variance,
+            max_features: None,
+            rng: None,
+        };
+        let indices: Vec<usize> = (0..n).collect();
+        let root = builder.build(x, &residual, &indices, 0);
+
+        let mut tree_importance = vec![0.0; k];
+        feature_importance_into(&root, n, &mut tree_importance, 1.0);
+        for (acc, v) in importances.iter_mut().zip(tree_importance.iter()) {
+            *acc += v;
+        }
+
+        let raw_leaf_values: Vec<f64> = x.iter().map(|row| predict_one(&root, row)).collect();
+        let mut leaf_corrections = std::collections::HashMap::new();
+        if let Some(ref h_fn) = hessian_fn {
+            let hessian = h_fn(&f);
+            let mut sums: std::collections::HashMap<u64, (f64, f64)> =
+                std::collections::HashMap::new();
+            for i in 0..n {
+                let key = raw_leaf_values[i].to_bits();
+                let entry = sums.entry(key).or_insert((0.0, 0.0));
+                entry.0 += residual[i];
+                entry.1 += hessian[i];
+            }
+            for (key, (num, denom)) in sums {
+                let correction = if denom.abs() > 1e-12 {
+                    num / denom
+                } else {
+                    0.0
+                };
+                leaf_corrections.insert(key, correction);
+            }
+        }
+
+        let tree = DecisionTreeResult {
+            root,
+            n_features: k,
+            feature_importances: vec![],
+        };
+        let stage = BoostStage {
+            tree,
+            leaf_corrections,
+        };
+
+        for i in 0..n {
+            f[i] += learning_rate * stage.contribution(raw_leaf_values[i]);
+        }
+        stages.push(stage);
+    }
+
+    let total: f64 = importances.iter().sum();
+    if total > 1e-15 {
+        importances.iter_mut().for_each(|v| *v /= total);
+    }
+    (init_value, stages, importances)
+}
+
+/// Gradient-boosted regression trees with squared-error loss, matching
+/// `sklearn.ensemble.GradientBoostingRegressor(loss="squared_error")` in
+/// spirit (Friedman's gradient boosting algorithm; a plain
+/// variance-reduction tree criterion is used for each stage rather than
+/// sklearn's `friedman_mse`, so stage-by-stage splits can differ on data
+/// where the two criteria disagree, even though both converge to a
+/// boosted additive model of regression trees).
+#[derive(Debug, Clone)]
+pub struct GradientBoostingRegressor {
+    n_estimators: usize,
+    learning_rate: f64,
+    max_depth: usize,
+    min_samples_leaf: usize,
+}
+
+impl Default for GradientBoostingRegressor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GradientBoostingRegressor {
+    pub fn new() -> Self {
+        Self {
+            n_estimators: 100,
+            learning_rate: 0.1,
+            max_depth: 3,
+            min_samples_leaf: 1,
+        }
+    }
+
+    pub fn n_estimators(mut self, n_estimators: usize) -> Self {
+        self.n_estimators = n_estimators.max(1);
+        self
+    }
+
+    pub fn learning_rate(mut self, learning_rate: f64) -> Self {
+        self.learning_rate = learning_rate;
+        self
+    }
+
+    pub fn max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    pub fn min_samples_leaf(mut self, min_samples_leaf: usize) -> Self {
+        self.min_samples_leaf = min_samples_leaf.max(1);
+        self
+    }
+
+    /// Fits the model. With squared-error loss the Newton leaf correction
+    /// is the identity (the mean residual already is the optimal leaf
+    /// value), so no `hessian_fn` is needed.
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<GradientBoostingResult> {
+        let k = gb_validate_inputs(x, y, self.n_estimators)?;
+        let n = y.len();
+        let init_value = y.iter().sum::<f64>() / n as f64;
+
+        let y_owned = y.to_vec();
+        let pseudo_residual_fn = |f: &[f64]| -> Vec<f64> {
+            y_owned
+                .iter()
+                .zip(f.iter())
+                .map(|(yi, fi)| yi - fi)
+                .collect()
+        };
+
+        let (init_value, stages, importances) = gb_fit_stages(
+            x,
+            pseudo_residual_fn,
+            None::<fn(&[f64]) -> Vec<f64>>,
+            init_value,
+            self.n_estimators,
+            self.learning_rate,
+            self.max_depth,
+            self.min_samples_leaf,
+            n,
+            k,
+        );
+
+        Ok(GradientBoostingResult {
+            init_value,
+            stages,
+            learning_rate: self.learning_rate,
+            n_features: k,
+            is_classifier: false,
+            feature_importances: importances,
+        })
+    }
+}
+
+/// Gradient-boosted classification trees with binary log-loss (deviance),
+/// matching `sklearn.ensemble.GradientBoostingClassifier(loss="log_loss")`
+/// in spirit (see [`GradientBoostingRegressor`] for the caveat on tree
+/// split criteria).
+#[derive(Debug, Clone)]
+pub struct GradientBoostingClassifier {
+    n_estimators: usize,
+    learning_rate: f64,
+    max_depth: usize,
+    min_samples_leaf: usize,
+}
+
+impl Default for GradientBoostingClassifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GradientBoostingClassifier {
+    pub fn new() -> Self {
+        Self {
+            n_estimators: 100,
+            learning_rate: 0.1,
+            max_depth: 3,
+            min_samples_leaf: 1,
+        }
+    }
+
+    pub fn n_estimators(mut self, n_estimators: usize) -> Self {
+        self.n_estimators = n_estimators.max(1);
+        self
+    }
+
+    pub fn learning_rate(mut self, learning_rate: f64) -> Self {
+        self.learning_rate = learning_rate;
+        self
+    }
+
+    pub fn max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    pub fn min_samples_leaf(mut self, min_samples_leaf: usize) -> Self {
+        self.min_samples_leaf = min_samples_leaf.max(1);
+        self
+    }
+
+    pub fn fit(&self, x: &[Vec<f64>], y: &[f64]) -> Result<GradientBoostingResult> {
+        let k = gb_validate_inputs(x, y, self.n_estimators)?;
+        if y.iter().any(|&v| v != 0.0 && v != 1.0) {
+            return Err(InferustError::InvalidInput(
+                "GradientBoostingClassifier requires a binary (0/1) response".into(),
+            ));
+        }
+        let n = y.len();
+        let n_pos = y.iter().filter(|&&v| v == 1.0).count();
+        let p0 = (n_pos as f64 / n as f64).clamp(1e-12, 1.0 - 1e-12);
+        let init_value = (p0 / (1.0 - p0)).ln();
+
+        let y_owned = y.to_vec();
+        let pseudo_residual_fn = |f: &[f64]| -> Vec<f64> {
+            y_owned
+                .iter()
+                .zip(f.iter())
+                .map(|(yi, fi)| {
+                    let p = 1.0 / (1.0 + (-fi).exp());
+                    yi - p
+                })
+                .collect()
+        };
+        let hessian_fn = |f: &[f64]| -> Vec<f64> {
+            f.iter()
+                .map(|fi| {
+                    let p = 1.0 / (1.0 + (-fi).exp());
+                    p * (1.0 - p)
+                })
+                .collect()
+        };
+
+        let (init_value, stages, importances) = gb_fit_stages(
+            x,
+            pseudo_residual_fn,
+            Some(hessian_fn),
+            init_value,
+            self.n_estimators,
+            self.learning_rate,
+            self.max_depth,
+            self.min_samples_leaf,
+            n,
+            k,
+        );
+
+        Ok(GradientBoostingResult {
+            init_value,
+            stages,
+            learning_rate: self.learning_rate,
+            n_features: k,
+            is_classifier: true,
+            feature_importances: importances,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,5 +985,156 @@ mod tests {
             .count() as f64
             / y.len() as f64;
         assert!(accuracy > 0.9);
+    }
+
+    #[test]
+    fn gradient_boosting_regressor_matches_sklearn_reference() {
+        let x: Vec<Vec<f64>> = (0..30).map(|i| vec![i as f64]).collect();
+        let y: Vec<f64> = (0..30)
+            .map(|i| {
+                if i < 10 {
+                    1.0
+                } else if i < 20 {
+                    5.0
+                } else {
+                    9.0
+                }
+            })
+            .collect();
+        let gbr = GradientBoostingRegressor::new()
+            .n_estimators(50)
+            .learning_rate(0.1)
+            .max_depth(2)
+            .fit(&x, &y)
+            .unwrap();
+        let preds = gbr.predict(&x).unwrap();
+        assert!((preds[0] - 1.020_615_100_829_280_5).abs() < 1e-9);
+        assert!((preds[10] - 5.0).abs() < 1e-9);
+        assert!((preds[20] - 8.979_384_899_170_72).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gradient_boosting_classifier_matches_sklearn_reference() {
+        let x: Vec<Vec<f64>> = (0..20).map(|i| vec![i as f64]).collect();
+        let y: Vec<f64> = (0..20).map(|i| if i < 10 { 0.0 } else { 1.0 }).collect();
+        let gbc = GradientBoostingClassifier::new()
+            .n_estimators(50)
+            .learning_rate(0.1)
+            .max_depth(2)
+            .fit(&x, &y)
+            .unwrap();
+        let proba = gbc.predict_proba(&x).unwrap();
+        assert!((proba[0] - 0.003_251_039_643_295_365).abs() < 1e-9);
+        assert!((proba[10] - 0.996_748_960_356_704_7).abs() < 1e-9);
+        let preds = gbc.predict(&x).unwrap();
+        assert_eq!(preds, y);
+    }
+
+    #[test]
+    fn gradient_boosting_n_estimators_clamps_to_at_least_one() {
+        let x = vec![vec![0.0], vec![1.0]];
+        let y = vec![0.0, 1.0];
+        let result = GradientBoostingRegressor::new().n_estimators(0).fit(&x, &y);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn gradient_boosting_classifier_rejects_non_binary_response() {
+        let x = vec![vec![0.0], vec![1.0], vec![2.0]];
+        let y = vec![0.0, 1.0, 2.0];
+        let result = GradientBoostingClassifier::new().fit(&x, &y);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn gradient_boosting_rejects_dimension_mismatch() {
+        let x = vec![vec![0.0, 1.0], vec![1.0, 2.0]];
+        let y = vec![0.0];
+        let result = GradientBoostingRegressor::new().fit(&x, &y);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn gradient_boosting_reduces_training_error_with_more_estimators() {
+        let mut rng = SplitMix64::new(11);
+        let n = 60;
+        let x: Vec<Vec<f64>> = (0..n)
+            .map(|_| vec![(rng.next_u64() % 1000) as f64 / 100.0])
+            .collect();
+        let y: Vec<f64> = x.iter().map(|row| row[0].sin() * 3.0 + 5.0).collect();
+
+        let mse = |preds: &[f64]| -> f64 {
+            preds
+                .iter()
+                .zip(y.iter())
+                .map(|(p, a)| (p - a).powi(2))
+                .sum::<f64>()
+                / n as f64
+        };
+
+        let gbr_few = GradientBoostingRegressor::new()
+            .n_estimators(3)
+            .max_depth(2)
+            .fit(&x, &y)
+            .unwrap();
+        let gbr_many = GradientBoostingRegressor::new()
+            .n_estimators(100)
+            .max_depth(2)
+            .fit(&x, &y)
+            .unwrap();
+        let mse_few = mse(&gbr_few.predict(&x).unwrap());
+        let mse_many = mse(&gbr_many.predict(&x).unwrap());
+        assert!(mse_many < mse_few);
+        assert!(gbr_many.feature_importances.iter().sum::<f64>() > 0.99);
+    }
+
+    #[test]
+    fn gradient_boosting_predict_proba_rejects_on_regressor() {
+        let x = vec![vec![0.0], vec![1.0], vec![2.0], vec![3.0]];
+        let y = vec![0.0, 1.0, 2.0, 3.0];
+        let gbr = GradientBoostingRegressor::new()
+            .n_estimators(5)
+            .fit(&x, &y)
+            .unwrap();
+        assert!(gbr.predict_proba(&x).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn decision_tree_result_round_trips_through_json() {
+        let x: Vec<Vec<f64>> = (0..20).map(|i| vec![i as f64]).collect();
+        let y: Vec<f64> = (0..20).map(|i| if i < 10 { 1.0 } else { 5.0 }).collect();
+        let tree = DecisionTreeRegressor::new()
+            .max_depth(3)
+            .fit(&x, &y)
+            .unwrap();
+        let json = serde_json::to_string(&tree).unwrap();
+        let restored: DecisionTreeResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(tree.predict(&x).unwrap(), restored.predict(&x).unwrap());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn gradient_boosting_result_round_trips_through_json() {
+        let x: Vec<Vec<f64>> = (0..30).map(|i| vec![i as f64]).collect();
+        let y: Vec<f64> = (0..30)
+            .map(|i| {
+                if i < 10 {
+                    1.0
+                } else if i < 20 {
+                    5.0
+                } else {
+                    9.0
+                }
+            })
+            .collect();
+        let gbr = GradientBoostingRegressor::new()
+            .n_estimators(20)
+            .max_depth(2)
+            .fit(&x, &y)
+            .unwrap();
+        let json = serde_json::to_string(&gbr).unwrap();
+        let restored: GradientBoostingResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(gbr.predict(&x).unwrap(), restored.predict(&x).unwrap());
     }
 }
