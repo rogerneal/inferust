@@ -7,6 +7,7 @@ use crate::error::{InferustError, Result};
 // ── K-Means ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KMeansResult {
     pub centroids: Vec<Vec<f64>>,
     pub labels: Vec<usize>,
@@ -379,6 +380,132 @@ impl AgglomerativeClustering {
     }
 }
 
+// ── DBSCAN ────────────────────────────────────────────────────────────────
+
+/// Density-based clustering, matching `sklearn.cluster.DBSCAN`.
+///
+/// Unlike [`KMeans`] or [`AgglomerativeClustering`], DBSCAN does not need
+/// the number of clusters chosen in advance, finds clusters of arbitrary
+/// shape, and explicitly marks low-density points as noise (label `-1`)
+/// rather than forcing every point into some cluster.
+///
+/// ```
+/// use inferust::cluster::Dbscan;
+///
+/// let x = vec![
+///     vec![0.0, 0.0], vec![0.1, 0.1], vec![0.2, -0.1],
+///     vec![10.0, 10.0], vec![10.1, 10.1], vec![10.2, 9.9],
+///     vec![50.0, 50.0], // far-off noise point
+/// ];
+/// let result = Dbscan::new(1.0, 2).fit(&x).unwrap();
+/// assert_eq!(result.labels[0], result.labels[1]);
+/// assert_ne!(result.labels[0], result.labels[3]);
+/// assert_eq!(result.labels[6], -1); // noise
+/// ```
+#[derive(Debug, Clone)]
+pub struct Dbscan {
+    eps: f64,
+    min_samples: usize,
+}
+
+/// Fitted [`Dbscan`] result.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DbscanResult {
+    /// Cluster id per observation (`0..n_clusters`), or `-1` for noise.
+    pub labels: Vec<i64>,
+    /// Number of clusters found (excluding noise).
+    pub n_clusters: usize,
+    /// Indices of the core points: those with at least `min_samples`
+    /// neighbors (including themselves) within `eps`.
+    pub core_sample_indices: Vec<usize>,
+}
+
+impl Dbscan {
+    /// `eps` is the neighborhood radius; `min_samples` is the number of
+    /// points (including the point itself) required within `eps` for a
+    /// point to be a core point.
+    pub fn new(eps: f64, min_samples: usize) -> Self {
+        Self { eps, min_samples }
+    }
+
+    pub fn fit(&self, x: &[Vec<f64>]) -> Result<DbscanResult> {
+        if self.eps <= 0.0 {
+            return Err(InferustError::InvalidInput("eps must be positive".into()));
+        }
+        if self.min_samples == 0 {
+            return Err(InferustError::InvalidInput(
+                "min_samples must be at least 1".into(),
+            ));
+        }
+        let n = x.len();
+        if n == 0 {
+            return Err(InferustError::InsufficientData { needed: 1, got: 0 });
+        }
+        let p = x[0].len();
+        if p == 0 || x.iter().any(|row| row.len() != p) {
+            return Err(InferustError::InvalidInput(
+                "all rows must share the same, non-zero width".into(),
+            ));
+        }
+
+        let neighbors: Vec<Vec<usize>> = (0..n)
+            .map(|i| {
+                (0..n)
+                    .filter(|&j| euclidean_distance(&x[i], &x[j]) <= self.eps)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let is_core: Vec<bool> = neighbors
+            .iter()
+            .map(|ns| ns.len() >= self.min_samples)
+            .collect();
+
+        let mut labels = vec![-1_i64; n];
+        let mut next_cluster = 0_i64;
+        let mut visited = vec![false; n];
+
+        for i in 0..n {
+            if visited[i] || !is_core[i] {
+                continue;
+            }
+            visited[i] = true;
+            labels[i] = next_cluster;
+            let mut queue: std::collections::VecDeque<usize> =
+                neighbors[i].iter().copied().collect();
+            while let Some(j) = queue.pop_front() {
+                if labels[j] == -1 {
+                    labels[j] = next_cluster;
+                }
+                if visited[j] {
+                    continue;
+                }
+                visited[j] = true;
+                if is_core[j] {
+                    queue.extend(neighbors[j].iter().copied());
+                }
+            }
+            next_cluster += 1;
+        }
+
+        let core_sample_indices: Vec<usize> = (0..n).filter(|&i| is_core[i]).collect();
+
+        Ok(DbscanResult {
+            labels,
+            n_clusters: next_cluster as usize,
+            core_sample_indices,
+        })
+    }
+}
+
+fn euclidean_distance(a: &[f64], b: &[f64]) -> f64 {
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +561,69 @@ mod tests {
         assert!(AgglomerativeClustering::new(Linkage::Single)
             .fit(&x)
             .is_err());
+    }
+
+    #[test]
+    fn dbscan_matches_sklearn_reference() {
+        let x = vec![
+            vec![0.0, 0.0],
+            vec![0.1, 0.1],
+            vec![0.2, -0.1],
+            vec![-0.1, 0.0],
+            vec![10.0, 10.0],
+            vec![10.1, 10.1],
+            vec![10.2, 9.9],
+            vec![50.0, 50.0],
+        ];
+        let result = Dbscan::new(1.0, 3).fit(&x).unwrap();
+        assert_eq!(result.labels, vec![0, 0, 0, 0, 1, 1, 1, -1]);
+        assert_eq!(result.n_clusters, 2);
+        assert_eq!(result.core_sample_indices, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn dbscan_rejects_non_positive_eps() {
+        let x = vec![vec![0.0], vec![1.0]];
+        assert!(Dbscan::new(0.0, 1).fit(&x).is_err());
+    }
+
+    #[test]
+    fn dbscan_rejects_zero_min_samples() {
+        let x = vec![vec![0.0], vec![1.0]];
+        assert!(Dbscan::new(1.0, 0).fit(&x).is_err());
+    }
+
+    #[test]
+    fn dbscan_all_points_noise_when_too_sparse() {
+        let x = vec![vec![0.0], vec![100.0], vec![200.0]];
+        let result = Dbscan::new(1.0, 2).fit(&x).unwrap();
+        assert_eq!(result.n_clusters, 0);
+        assert!(result.labels.iter().all(|&l| l == -1));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn kmeans_result_round_trips_through_json() {
+        let x = vec![
+            vec![0.0, 0.0],
+            vec![0.1, 0.1],
+            vec![10.0, 10.0],
+            vec![10.1, 10.1],
+        ];
+        let fit = KMeans::new(2).with_seed(1).fit(&x).unwrap();
+        let json = serde_json::to_string(&fit).unwrap();
+        let restored: KMeansResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(fit.predict(&x), restored.predict(&x));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn dbscan_result_round_trips_through_json() {
+        let x = vec![vec![0.0], vec![0.1], vec![0.2], vec![100.0]];
+        let fit = Dbscan::new(1.0, 2).fit(&x).unwrap();
+        let json = serde_json::to_string(&fit).unwrap();
+        let restored: DbscanResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(fit.labels, restored.labels);
+        assert_eq!(fit.core_sample_indices, restored.core_sample_indices);
     }
 }

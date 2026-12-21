@@ -701,3 +701,236 @@ them on new data (never recomputing from the new data itself, which would
 leak test-set information). `StandardScaler` uses population variance
 (`ddof=0`, scikit-learn's default); a zero-variance column gets `scale = 1.0`
 so `transform` just centers it instead of dividing by zero.
+
+## Gradient boosted trees
+
+```rust
+use inferust::tree::{GradientBoostingClassifier, GradientBoostingRegressor};
+
+let x: Vec<Vec<f64>> = (0..30).map(|i| vec![i as f64]).collect();
+let y: Vec<f64> = (0..30)
+    .map(|i| if i < 10 { 1.0 } else if i < 20 { 5.0 } else { 9.0 })
+    .collect();
+
+let gbr = GradientBoostingRegressor::new()
+    .n_estimators(50)
+    .learning_rate(0.1)
+    .max_depth(2)
+    .fit(&x, &y)
+    .unwrap();
+let preds = gbr.predict(&x).unwrap();
+
+let xc: Vec<Vec<f64>> = (0..20).map(|i| vec![i as f64]).collect();
+let yc: Vec<f64> = (0..20).map(|i| if i < 10 { 0.0 } else { 1.0 }).collect();
+let gbc = GradientBoostingClassifier::new().n_estimators(50).fit(&xc, &yc).unwrap();
+let proba = gbc.predict_proba(&xc).unwrap(); // P(y = 1)
+let labels = gbc.predict(&xc).unwrap();      // thresholded at 0.5
+```
+
+Matches `sklearn.ensemble.GradientBoosting{Regressor,Classifier}` in spirit
+(Friedman's gradient boosting algorithm; squared-error loss for the
+regressor, binary log-loss with a Newton leaf correction for the
+classifier). Verified to match scikit-learn's `predict`/`predict_proba`
+exactly on matching data and hyperparameters — though the underlying trees
+use a plain variance-reduction split criterion rather than `sklearn`'s
+`friedman_mse`, so results can diverge on data where the two criteria pick
+different splits.
+
+## DBSCAN clustering
+
+```rust
+use inferust::cluster::Dbscan;
+
+let x = vec![
+    vec![0.0, 0.0], vec![0.2, 0.1], vec![0.1, -0.1], // cluster 0
+    vec![5.0, 5.0], vec![5.1, 5.2],                   // cluster 1
+    vec![50.0, 50.0],                                 // noise
+];
+let result = Dbscan::new(1.0, 2).fit(&x).unwrap();
+println!("{} clusters, labels {:?}", result.n_clusters, result.labels); // -1 = noise
+```
+
+Matches `sklearn.cluster.DBSCAN`: core points have at least `min_samples`
+neighbors (including themselves) within `eps`, clusters grow by expanding
+from core points, and anything left over is noise (`-1`).
+
+## Naive Bayes classifiers
+
+```rust
+use inferust::naive_bayes::{BernoulliNB, GaussianNB, MultinomialNB};
+
+// Continuous features (e.g. measurements).
+let x = vec![vec![1.0], vec![1.2], vec![0.8], vec![5.0], vec![5.2], vec![4.8]];
+let y = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+let fit = GaussianNB::new().fit(&x, &y).unwrap();
+let proba = fit.predict_proba(&[vec![1.1]]).unwrap();
+
+// Word/event counts.
+let xc = vec![vec![3.0, 0.0], vec![0.0, 4.0]];
+let yc = vec![0.0, 1.0];
+let mnb = MultinomialNB::new().alpha(1.0).fit(&xc, &yc).unwrap();
+
+// Binary feature presence (e.g. bag-of-words indicators).
+let xb = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+let yb = vec![0.0, 1.0];
+let bnb = BernoulliNB::new().fit(&xb, &yb).unwrap();
+```
+
+Matches `sklearn.naive_bayes.{GaussianNB, MultinomialNB, BernoulliNB}`.
+All three support any number of classes and were verified to match
+scikit-learn's `predict_proba` to full float precision.
+
+## Harrell's C-index for survival models
+
+```rust
+use inferust::survival::concordance_index;
+
+let times = vec![5.0, 6.0, 6.0, 2.0, 4.0, 4.0];
+let events = vec![1, 0, 0, 1, 1, 0]; // 1 = event observed, 0 = censored
+let risk_scores = vec![1.0, 1.1, 0.9, 3.0, 2.0, 1.5]; // higher = higher risk
+
+let c = concordance_index(&times, &events, &risk_scores).unwrap();
+```
+
+Matches `sksurv.metrics.concordance_index_censored` exactly (verified on
+both a small hand-built fixture and a 25-observation randomized dataset): a
+pair is comparable only when the earlier time is an observed event, ties in
+risk score count as half-concordant, and censored-censored pairs never
+count.
+
+## PCA reconstruction and whitening
+
+```rust
+use inferust::multivariate::pca;
+
+let x = vec![
+    vec![1.0, 1.1], vec![2.0, 2.1], vec![3.0, 2.9], vec![4.0, 4.2],
+];
+let fit = pca(&x).unwrap();
+
+let scores = fit.transform(&x, 1).unwrap();
+let reconstructed = fit.inverse_transform(&scores).unwrap(); // lossy with 1 of 2 components
+
+let whitened = fit.transform_whiten(&x, 1).unwrap(); // unit-variance scores
+let unwhitened_back = fit.inverse_transform_whiten(&whitened).unwrap();
+```
+
+`transform_whiten` matches `sklearn.decomposition.PCA(whiten=True)` exactly
+(up to the usual harmless eigenvector sign ambiguity); `inverse_transform`
+and `inverse_transform_whiten` invert the (optionally whitened) scores back
+to the original feature space.
+
+## K-nearest-neighbors imputation
+
+```rust
+use inferust::imputation::KnnImputer;
+
+let data = vec![
+    vec![Some(1.0), Some(2.0)],
+    vec![Some(1.1), None],       // missing cell to fill
+    vec![Some(5.0), Some(6.0)],
+    vec![Some(5.1), Some(6.1)],
+];
+let result = KnnImputer::new(2).fit_transform(&data).unwrap();
+```
+
+Matches `sklearn.impute.KNNImputer` exactly: missing cells are filled with
+the uniform-weighted mean of the `k` nearest rows, using `sklearn`'s
+NaN-aware Euclidean distance (scaled by `total_columns / columns_in_common`
+so partial overlap isn't penalized). A row with no overlap at all falls
+back to the column mean.
+
+## Permutation importance and generic grid search
+
+```rust
+use inferust::evaluation::{grid_search, permutation_importance};
+use inferust::regression::Ridge;
+
+let x = vec![vec![1.0, 0.0], vec![2.0, 0.0], vec![3.0, 0.0], vec![4.0, 0.0]];
+let y = vec![2.0, 4.0, 6.0, 8.0]; // only the first feature matters
+
+let fit = Ridge::new(0.01).fit(&x, &y).unwrap();
+let importance = permutation_importance(
+    &x, &y,
+    |rows: &[Vec<f64>]| Ridge::new(0.01).fit(&x, &y).unwrap().predict(rows).unwrap(),
+    |actual: &[f64], pred: &[f64]| {
+        -actual.iter().zip(pred).map(|(a, p)| (a - p).powi(2)).sum::<f64>() / actual.len() as f64
+    },
+    10,
+    42,
+).unwrap();
+println!("{:?}", importance.importances_mean); // feature 0 dominates
+
+let xg = vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0], vec![5.0], vec![6.0]];
+let yg = vec![2.1, 3.9, 6.2, 7.8, 10.1, 12.0];
+let alphas = vec![0.001, 0.01, 0.1, 1.0];
+let search = grid_search(
+    &xg, &yg, &alphas, 3, true, 42,
+    |alpha, x_train, y_train, x_test| Ridge::new(*alpha).fit(x_train, y_train)?.predict(x_test),
+    |actual, pred| -actual.iter().zip(pred).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / actual.len() as f64,
+).unwrap();
+println!("best alpha: {}", search.best_params);
+let _ = fit;
+```
+
+`permutation_importance` matches `sklearn.inspection.permutation_importance`'s
+definition (mean score drop from repeatedly shuffling one feature column at
+a time). `grid_search` is a thin, fully generic layer over the existing
+`cross_val_score`, usable with any model via closures — verified to select
+the identical hyperparameter as the purpose-built `RidgeCV` on matching
+data, folds, and seed.
+
+## Probability calibration: Platt scaling and isotonic regression
+
+```rust
+use inferust::calibration::{IsotonicRegression, PlattScaling};
+
+// Platt (sigmoid) scaling of raw classifier scores onto calibrated
+// probabilities.
+let scores = vec![-3.0, -2.0, -1.0, 1.0, 2.0, 3.0];
+let y = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+let platt = PlattScaling::fit(&scores, &y).unwrap();
+let calibrated = platt.predict_proba(&scores);
+
+// Isotonic (pool-adjacent-violators) regression.
+let x = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+let raw = vec![1.0, 3.0, 2.0, 4.0, 5.0]; // not monotone as given
+let iso = IsotonicRegression::new().fit(&x, &raw).unwrap();
+let fitted = iso.predict(&x); // monotone, pools the x=2/x=3 violation
+```
+
+The two methods behind `sklearn.calibration.CalibratedClassifierCV`.
+`PlattScaling` matches `sklearn.calibration._sigmoid_calibration`'s
+Platt-1999/2000 fit exactly; `IsotonicRegression` matches
+`sklearn.isotonic.IsotonicRegression(out_of_bounds="clip")` exactly,
+including its weighted-average tie-breaking for duplicate `x` values.
+`IsotonicRegressionResult::predict` always clips outside the training
+range (never returns `NaN`), which is almost always what a calibration
+pipeline wants.
+
+## Saving and reloading a fitted model (optional `serde` feature)
+
+```toml
+[dependencies]
+inferust = { version = "0.13", features = ["serde"] }
+serde_json = "1"
+```
+
+```rust
+use inferust::tree::DecisionTreeRegressor;
+
+let x: Vec<Vec<f64>> = (0..20).map(|i| vec![i as f64]).collect();
+let y: Vec<f64> = (0..20).map(|i| if i < 10 { 1.0 } else { 5.0 }).collect();
+let fit = DecisionTreeRegressor::new().fit(&x, &y).unwrap();
+
+let json = serde_json::to_string(&fit).unwrap();
+// ... save `json` to disk, send it over the network, etc. ...
+let reloaded: inferust::tree::DecisionTreeResult = serde_json::from_str(&json).unwrap();
+assert_eq!(fit.predict(&x).unwrap(), reloaded.predict(&x).unwrap());
+```
+
+The `serde` feature (off by default, zero cost when unused) adds
+`Serialize`/`Deserialize` to a representative set of fitted-model result
+types: regularized regression, decision trees and ensembles (including
+gradient boosting), k-means and DBSCAN, PCA, Naive Bayes, and calibration.
+`OlsResult` and its relatives aren't covered yet.

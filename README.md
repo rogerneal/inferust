@@ -57,9 +57,18 @@ A growing slice (OLS, WLS, logistic, Probit, Poisson, Gamma, InverseGaussian, Tw
 | `pls::PlsRegression` | partial least squares regression (NIPALS) for collinear or high-dimensional predictors | `sklearn.cross_decomposition.PLSRegression` |
 | `cluster::KMeans` / `AgglomerativeClustering` | k-means++ clustering with multiple restarts, and hierarchical clustering (single/complete/average/Ward linkage) | `sklearn.cluster.KMeans`, `sklearn.cluster.AgglomerativeClustering` |
 | `tree::DecisionTreeRegressor` / `DecisionTreeClassifier` / `RandomForest` | CART decision trees and bagged random forests, for regression and binary classification | `sklearn.tree.DecisionTree*`, `sklearn.ensemble.RandomForest*` |
+| `tree::GradientBoostingRegressor` / `GradientBoostingClassifier` | gradient-boosted decision trees (Friedman's algorithm; squared-error or binary log-loss) | `sklearn.ensemble.GradientBoosting*` |
+| `cluster::Dbscan` | density-based clustering (core points, density-reachability, noise) | `sklearn.cluster.DBSCAN` |
+| `naive_bayes::GaussianNB` / `MultinomialNB` / `BernoulliNB` | Naive Bayes classifiers for continuous, count, and binary-presence features | `sklearn.naive_bayes.{GaussianNB,MultinomialNB,BernoulliNB}` |
+| `calibration::PlattScaling` / `IsotonicRegression` | probability calibration: sigmoid (Platt) and pool-adjacent-violators isotonic regression | `sklearn.calibration.CalibratedClassifierCV` |
+| `survival::concordance_index` | Harrell's C-index for censored survival data | `sksurv.metrics.concordance_index_censored` |
+| `imputation::KnnImputer` | k-nearest-neighbors missing-value imputation | `sklearn.impute.KNNImputer` |
+| `evaluation::permutation_importance` / `grid_search` | model-agnostic permutation feature importance, and a generic cross-validated hyperparameter search | `sklearn.inspection.permutation_importance`, `sklearn.model_selection.GridSearchCV` |
 | `time_series::auto_arima` | automatic `(p, d, q)` order selection via ADF-guided differencing and an AIC/BIC-ranked grid search | `pmdarima.auto_arima`, R's `forecast::auto.arima` |
 | `panel` | entity FE, time FE, two-way FE, random effects (Swamy–Arora), and Hausman FE vs RE | `linearmodels.panel.PanelOLS`, `RandomEffects` |
 | `correlation` | Pearson, Spearman, full correlation matrix | `df.corr()` |
+
+Fitted-model persistence (save/reload via `serde`) is available for a representative set of result types — regression, trees/ensembles, clustering, PCA, Naive Bayes, and calibration — behind the optional `serde` Cargo feature.
 
 ---
 

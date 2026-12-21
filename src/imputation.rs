@@ -114,6 +114,119 @@ impl MiceImputer {
     }
 }
 
+/// K-nearest-neighbors imputation, matching `sklearn.impute.KNNImputer`
+/// with its default `weights="uniform"`.
+///
+/// Each missing cell is filled with the (uniformly weighted) mean of that
+/// column among the `k` rows closest to it, where closeness is a
+/// NaN-aware Euclidean distance: only columns observed in *both* rows
+/// contribute, scaled up by `total_columns / columns_in_common` so rows
+/// with more overlap aren't penalized for it (`sklearn`'s
+/// `nan_euclidean_distances`). A cell with no row sharing any observed
+/// column falls back to the column mean.
+///
+/// ```
+/// use inferust::imputation::KnnImputer;
+///
+/// let data = vec![
+///     vec![Some(1.0), Some(2.0)],
+///     vec![Some(1.1), None],
+///     vec![Some(5.0), Some(6.0)],
+///     vec![Some(5.1), Some(6.1)],
+/// ];
+/// let result = KnnImputer::new(2).fit_transform(&data).unwrap();
+/// // row 1's missing value is filled from the mean of its two nearest
+/// // neighbors (by column 0 distance): row 0 and row 2, one from each
+/// // cluster, so the filled value is their column-1 mean, (2.0 + 6.0) / 2.
+/// assert!((result.data[1][1] - 4.0).abs() < 1e-9);
+/// ```
+#[derive(Debug, Clone)]
+pub struct KnnImputer {
+    k: usize,
+}
+
+impl KnnImputer {
+    /// `k` is the number of nearest neighbors to average (must be >= 1).
+    pub fn new(k: usize) -> Self {
+        Self { k }
+    }
+
+    pub fn fit_transform(&self, data: &[Vec<Option<f64>>]) -> Result<ImputationResult> {
+        if self.k == 0 {
+            return Err(InferustError::InvalidInput("k must be at least 1".into()));
+        }
+        validate_option_matrix(data)?;
+        let means = column_means(data)?;
+        let p = data[0].len();
+        let n = data.len();
+
+        let mut filled: Vec<Vec<f64>> = data
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .map(|(j, v)| v.unwrap_or(means[j]))
+                    .collect()
+            })
+            .collect();
+        let mut imputed_cells = 0;
+
+        for i in 0..n {
+            for j in 0..p {
+                if data[i][j].is_some() {
+                    continue;
+                }
+                imputed_cells += 1;
+                let mut neighbors: Vec<(f64, f64)> = Vec::new(); // (distance, value)
+                for other in 0..n {
+                    if other == i {
+                        continue;
+                    }
+                    let Some(target_value) = data[other][j] else {
+                        continue;
+                    };
+                    if let Some(distance) = nan_euclidean_distance(&data[i], &data[other], p) {
+                        neighbors.push((distance, target_value));
+                    }
+                }
+                if neighbors.is_empty() {
+                    filled[i][j] = means[j];
+                    continue;
+                }
+                neighbors.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                let take = self.k.min(neighbors.len());
+                let sum: f64 = neighbors[..take].iter().map(|(_, v)| v).sum();
+                filled[i][j] = sum / take as f64;
+            }
+        }
+
+        Ok(ImputationResult {
+            data: filled,
+            column_means: means,
+            imputed_cells,
+        })
+    }
+}
+
+/// NaN-aware Euclidean distance between two rows, scaled by
+/// `total_columns / columns_in_common`, matching
+/// `sklearn.metrics.pairwise.nan_euclidean_distances`. Returns `None` when
+/// the two rows share no observed column.
+fn nan_euclidean_distance(a: &[Option<f64>], b: &[Option<f64>], p: usize) -> Option<f64> {
+    let mut sum_sq = 0.0;
+    let mut present = 0usize;
+    for (va, vb) in a.iter().zip(b.iter()) {
+        if let (Some(va), Some(vb)) = (va, vb) {
+            sum_sq += (va - vb).powi(2);
+            present += 1;
+        }
+    }
+    if present == 0 {
+        return None;
+    }
+    Some((sum_sq * p as f64 / present as f64).sqrt())
+}
+
 fn validate_option_matrix(data: &[Vec<Option<f64>>]) -> Result<()> {
     if data.is_empty() {
         return Err(InferustError::InsufficientData { needed: 1, got: 0 });
@@ -180,7 +293,7 @@ fn predictors_without(row: &[f64], target_col: usize) -> Vec<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::MiceImputer;
+    use super::{KnnImputer, MiceImputer};
 
     #[test]
     fn mean_imputation_fills_missing_cells() {
@@ -210,5 +323,34 @@ mod tests {
             .unwrap();
         assert_eq!(result.imputed_cells, 2);
         assert!(result.data.iter().flatten().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn knn_imputer_matches_sklearn_reference() {
+        let data = vec![
+            vec![Some(1.0), Some(2.0), Some(3.0)],
+            vec![Some(3.0), Some(4.0), None],
+            vec![Some(1.0), Some(6.0), Some(5.0)],
+            vec![Some(8.0), Some(8.0), Some(7.0)],
+            vec![None, Some(3.0), Some(9.0)],
+        ];
+        let result = KnnImputer::new(2).fit_transform(&data).unwrap();
+        assert_eq!(result.imputed_cells, 2);
+        assert!((result.data[1][2] - 6.0).abs() < 1e-9);
+        assert!((result.data[4][0] - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn knn_imputer_falls_back_to_column_mean_with_no_overlap() {
+        let data = vec![vec![Some(1.0), None], vec![None, Some(2.0)]];
+        let result = KnnImputer::new(1).fit_transform(&data).unwrap();
+        assert!((result.data[0][1] - 2.0).abs() < 1e-9);
+        assert!((result.data[1][0] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn knn_imputer_rejects_zero_k() {
+        let data = vec![vec![Some(1.0), Some(2.0)], vec![Some(3.0), None]];
+        assert!(KnnImputer::new(0).fit_transform(&data).is_err());
     }
 }
