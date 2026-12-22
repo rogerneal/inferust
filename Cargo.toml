@@ -12,6 +12,8 @@ documentation = "https://docs.rs/inferust"
 readme = "README.md"
 keywords = ["statistics", "regression", "survival-analysis", "time-series", "statsmodels"]
 categories = ["science", "mathematics"]
+# The browser game in game/ is not part of the crate.
+exclude = ["game/"]
 
 [[example]]
 name = "basic_ols"
