@@ -1,6 +1,17 @@
 use crate::error::{InferustError, Result};
 
 /// Pearson correlation coefficient between two equal-length slices.
+///
+/// The correlation is undefined if either input is constant.
+///
+/// ```
+/// use inferust::correlation::pearson;
+///
+/// let constant = [0.1; 3];
+/// let varying = [1.0, 2.0, 3.0];
+/// assert!(pearson(&constant, &varying).is_err());
+/// assert!(pearson(&varying, &constant).is_err());
+/// ```
 pub fn pearson(x: &[f64], y: &[f64]) -> Result<f64> {
     let n = x.len();
     if n != y.len() {
@@ -24,7 +35,9 @@ pub fn pearson(x: &[f64], y: &[f64]) -> Result<f64> {
     let sx: f64 = x.iter().map(|xi| (xi - mx).powi(2)).sum::<f64>().sqrt();
     let sy: f64 = y.iter().map(|yi| (yi - my).powi(2)).sum::<f64>().sqrt();
 
-    if sx == 0.0 || sy == 0.0 {
+    // The mean of a constant slice can round away from its value (e.g. three 0.1s).
+    let constant = |values: &[f64]| values.iter().all(|&v| v == values[0]);
+    if sx == 0.0 || sy == 0.0 || constant(x) || constant(y) {
         return Err(InferustError::InvalidInput(
             "zero variance in one or both inputs — correlation is undefined".into(),
         ));

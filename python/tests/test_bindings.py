@@ -490,6 +490,11 @@ def test_gam_iv_statespace_manova_pca():
     assert len(transformed) == 20 and len(transformed[0]) == 1
 
 
+def test_pearson_rejects_constant_decimals():
+    with pytest.raises(ValueError, match="zero variance"):
+        inferust.pearson([0.1] * 3, [0.2] * 3)
+
+
 def test_imputation_treatment_evaluation_robust_correlation_descriptive_smoothing():
     data = [
         [1.0, 2.0, 3.0],
