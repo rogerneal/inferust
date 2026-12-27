@@ -33,6 +33,8 @@ pub fn pearson(x: &[f64], y: &[f64]) -> Result<f64> {
 }
 
 /// Spearman rank correlation coefficient.
+///
+/// Returns an error if either input contains NaN, which has no rank.
 pub fn spearman(x: &[f64], y: &[f64]) -> Result<f64> {
     let n = x.len();
     if n != y.len() {
@@ -43,6 +45,11 @@ pub fn spearman(x: &[f64], y: &[f64]) -> Result<f64> {
     }
     if n < 2 {
         return Err(InferustError::InsufficientData { needed: 2, got: n });
+    }
+    if x.iter().chain(y).any(|v| v.is_nan()) {
+        return Err(InferustError::InvalidInput(
+            "Spearman correlation cannot rank NaN values".into(),
+        ));
     }
     pearson(&rank(x), &rank(y))
 }
@@ -107,4 +114,21 @@ fn rank(data: &[f64]) -> Vec<f64> {
         i = j;
     }
     ranks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spearman_rejects_nan_before_ranking() {
+        let x = [1.0, 2.0, 3.0];
+        let missing = [1.0, f64::NAN, 3.0];
+        for (a, b) in [(&missing, &x), (&x, &missing)] {
+            assert!(matches!(
+                spearman(a, b),
+                Err(InferustError::InvalidInput(_))
+            ));
+        }
+    }
 }

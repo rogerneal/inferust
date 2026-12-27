@@ -557,6 +557,11 @@ def test_imputation_treatment_evaluation_robust_correlation_descriptive_smoothin
     assert len(stl_result.trend) == 48
 
 
+def test_spearman_nan_raises_value_error():
+    with pytest.raises(ValueError, match="NaN"):
+        inferust.spearman([1.0, 2.0, 3.0], [1.0, math.nan, 3.0])
+
+
 def test_power_proportion_and_plotting():
     assert 0.0 < inferust.TTestPower().power(effect_size=0.5, nobs=40, alpha=0.05) < 1.0
     assert inferust.TTestPower().solve_nobs(effect_size=0.5, power=0.8, alpha=0.05) > 2.0
